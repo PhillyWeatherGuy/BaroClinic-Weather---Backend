@@ -393,9 +393,9 @@ def _sample_clim_at_dt(clim_key, dt_utc, target_shape=(721, 1440)):
     d_idx = int(d_matches[0]) if len(d_matches) > 0 else 0
 
     if data.ndim == 3:
-     grid = data[d_idx]
- elif data.ndim == 4 and len(hours) <= 1:
-     grid = data[d_idx, (dt_utc.hour // 6) % data.shape[1]]
+        grid = data[d_idx]
+    elif data.ndim == 4 and len(hours) <= 1:
+        grid = data[d_idx, (dt_utc.hour // 6) % data.shape[1]]
     else:
         hr = dt_utc.hour
         h_idx = int(np.argmin(np.abs(hours - hr)))
