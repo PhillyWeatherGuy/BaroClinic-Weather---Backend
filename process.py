@@ -49,10 +49,11 @@ MAX_CONCURRENT_PARAMS = 2
 # ===========================================================================
 PRIORITY_PARAM_PAIRS = [
     ["2t", "prate"],
-    ["2t_anom", "z500_anom"],
-    ["mslp_anom", "pwat_anom"],
-    ["t850_anom", "t500_anom"],
+    ["pva", "z500_anom"],
     ["asnow", "tp"],
+    ["w250", "w500"],
+    ["t925", "t850"],
+    ["pwat", "t50_anom"],
     # Add or reorder any pairs you want prioritized first!
 ]
 
