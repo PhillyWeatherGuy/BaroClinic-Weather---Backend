@@ -43,6 +43,23 @@ GZIP_THREADS = 4
 
 MAX_CONCURRENT_PARAMS = 2
 
+# ===========================================================================
+# 🌟 PRIORITY ORDER BOX — Pick which parameter PAIRS run & go live first!
+# Any parameters in config/parameters.json not listed here run right after.
+# ===========================================================================
+PRIORITY_PARAM_PAIRS = [
+    ["2t", "prate"],
+    ["2t_anom", "z500_anom"],
+    ["mslp_anom", "pwat_anom"],
+    ["t850_anom", "t500_anom"],
+    ["asnow", "tp"],
+    # Add or reorder any pairs you want prioritized first!
+]
+
+CLIM_HF_REPO = "PhillyWeatherGuy/baroclinic-climatology"
+CLIM_CACHE_DIR = os.path.join("/tmp", "baroclinic_clim_cache")
+_CLIM_LOCK = threading.Lock()
+
 CONFIG_FILE_PATH = os.path.join("config", "parameters.json")
 
 CONTOUR_COORD_SCALE = 1000          # stored as integer thousandths of a degree
@@ -331,64 +348,89 @@ def normalize_array(raw_arr, param_config):
         return arr.astype(np.uint8)
 
 
-def get_climatology_grid(param_id, target_date=None, target_shape=(721, 1440), unit="m"):
-    """
-    🌟 Loads 30-year climatology baseline grid (Option 1).
-    Looks in 'climatology/' or 'config/climatology/' for NetCDF (.nc) or NumPy (.npy/.npz).
-    Caches in memory across threads. Falls back to zonal-mean if no file is found yet.
-    """
-    month = int(target_date[4:6]) if target_date and len(target_date) >= 6 else 10
-    cache_key = f"{param_id}_{month}_{unit}"
-    if cache_key in CLIMATOLOGY_CACHE:
-        return CLIMATOLOGY_CACHE[cache_key]
+def _load_clim_month_npz(clim_key, month):
+    cache_key = f"npz_{clim_key}_{month:02d}"
+    with _CLIM_LOCK:
+        if cache_key in CLIMATOLOGY_CACHE:
+            return CLIMATOLOGY_CACHE[cache_key]
 
-    clim_dir = os.path.join("config", "climatology")
-    if not os.path.exists(clim_dir):
-        clim_dir = "climatology"
+        os.makedirs(CLIM_CACHE_DIR, exist_ok=True)
+        fname = f"era5_{clim_key}_clim_{month:02d}.npz"
+        local_path = os.path.join(CLIM_CACHE_DIR, fname)
 
-    candidate_files = [
-        os.path.join(clim_dir, "z500_clim.nc"),
-        os.path.join(clim_dir, "era5_z500_climatology.nc"),
-        os.path.join(clim_dir, "z500_climatology.nc"),
-        os.path.join(clim_dir, f"z500_clim_{month:02d}.npy"),
-        os.path.join(clim_dir, "z500_clim.npy"),
-        os.path.join(clim_dir, "z500_clim.npz"),
-    ]
+        if not os.path.exists(local_path):
+            from huggingface_hub import hf_hub_download
+            local_path = hf_hub_download(
+                repo_id=CLIM_HF_REPO,
+                filename=fname,
+                repo_type="dataset",
+                local_dir=CLIM_CACHE_DIR
+            )
 
-    for c_path in candidate_files:
-        if os.path.exists(c_path):
-            try:
-                if c_path.endswith(".nc"):
-                    with xr.open_dataset(c_path) as ds:
-                        var = next((v for v in ["z", "gh", "z500", "hgt"] if v in ds), list(ds.data_vars)[0])
-                        da = ds[var]
-                        if "month" in da.coords:
-                            da = da.sel(month=month)
-                        grid = np.squeeze(da.values).astype(np.float32)
-                elif c_path.endswith(".npz"):
-                    with np.load(c_path) as data:
-                        grid = data[f"month_{month:02d}"] if f"month_{month:02d}" in data else data[list(data.keys())[0]]
-                elif c_path.endswith(".npy"):
-                    grid = np.load(c_path).astype(np.float32)
+        with np.load(local_path) as zf:
+         arr_data = zf["data"].astype(np.float32)
+         if arr_data.ndim == 4 and arr_data.shape[0] <= 8 and arr_data.shape[1] >= 28:
+             arr_data = np.transpose(arr_data, (1, 0, 2, 3))
+         entry = {
+             "data": arr_data,
+             "doys": zf["doys"].astype(np.int32),
+             "hours": zf["hours"].astype(np.int32)
+         }
+        CLIMATOLOGY_CACHE[cache_key] = entry
+        print(f"  📖 Loaded HF climatology: {fname}")
+        return entry
 
-                # Resize if climatology grid resolution differs from IFS 0.25 (721x1440)
-                if grid.shape != target_shape:
-                    grid = cv2.resize(grid, (target_shape[1], target_shape[0]), interpolation=cv2.INTER_LINEAR)
 
-                # Convert geopotential to height if in m^2/s^2 (> 20000)
-                if np.nanmean(grid) > 20000.0:
-                    scale = 98.0665 if unit == "dam" else 9.80665
-                    grid /= scale
-                elif unit == "dam" and np.nanmean(grid) > 1000.0:
-                    grid /= 10.0
+def _sample_clim_at_dt(clim_key, dt_utc, target_shape=(721, 1440)):
+    leap_doy = datetime.date(2020, dt_utc.month, dt_utc.day).timetuple().tm_yday
+    entry = _load_clim_month_npz(clim_key, dt_utc.month)
+    data = entry["data"]
+    doys = entry["doys"]
+    hours = entry["hours"]
 
-                CLIMATOLOGY_CACHE[cache_key] = grid
-                print(f"  📖 Loaded 30-year climatology baseline from: {c_path}")
-                return grid
-            except Exception as e:
-                print(f"  ⚠️ Error loading climatology file {c_path}: {e}")
+    d_matches = np.where(doys == leap_doy)[0]
+    d_idx = int(d_matches[0]) if len(d_matches) > 0 else 0
 
-    return None
+    if data.ndim == 3:
+     grid = data[d_idx]
+ elif data.ndim == 4 and len(hours) <= 1:
+     grid = data[d_idx, (dt_utc.hour // 6) % data.shape[1]]
+    else:
+        hr = dt_utc.hour
+        h_idx = int(np.argmin(np.abs(hours - hr)))
+        if hours[h_idx] == hr:
+            grid = data[d_idx, h_idx]
+        else:
+            # Blend neighboring 6-hour slices for 03Z, 09Z, 15Z, 21Z
+            h0 = (hr // 6) * 6
+            h1_dt = dt_utc + datetime.timedelta(hours=(h0 + 6 - hr))
+            h0_idx = int(np.where(hours == h0)[0][0])
+            g0 = data[d_idx, h0_idx]
+
+            next_doy = datetime.date(2020, h1_dt.month, h1_dt.day).timetuple().tm_yday
+            next_entry = _load_clim_month_npz(clim_key, h1_dt.month)
+            nd_matches = np.where(next_entry["doys"] == next_doy)[0]
+            nd_idx = int(nd_matches[0]) if len(nd_matches) > 0 else 0
+            h1_idx = int(np.where(next_entry["hours"] == h1_dt.hour)[0][0])
+            g1 = next_entry["data"][nd_idx, h1_idx]
+
+            w = (hr - h0) / 6.0
+            grid = (1.0 - w) * g0 + w * g1
+
+    if grid.shape != target_shape:
+        grid = cv2.resize(grid, (target_shape[1], target_shape[0]), interpolation=cv2.INTER_LINEAR)
+    return grid.astype(np.float32)
+
+
+def get_climatology_grid(clim_key, target_date=None, chosen_run=0, step=0, target_shape=(721, 1440)):
+    if target_date and len(str(target_date)) >= 8:
+        td = str(target_date)
+        init_dt = datetime.datetime(int(td[:4]), int(td[4:6]), int(td[6:8]), int(chosen_run), 0, tzinfo=datetime.timezone.utc)
+    else:
+        init_dt = datetime.datetime.now(datetime.timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    valid_dt = init_dt + datetime.timedelta(hours=int(step))
+    return _sample_clim_at_dt(clim_key, valid_dt, target_shape=target_shape)
 
 
 @timed("decode_all")
@@ -432,7 +474,7 @@ def process_thickness_grib(grib_path, contour_config):
 
 
 @timed("decode_all")
-def process_grib_to_array(grib_path, param_config, want_raster=True, target_date=None, want_raw=False):
+def process_grib_to_array(grib_path, param_config, want_raster=True, target_date=None, chosen_run=0, step=0, want_raw=False):
     ds = xr.open_dataset(grib_path, engine="cfgrib", backend_kwargs={'errors': 'ignore'})
 
     if 'lon' in ds.coords:
@@ -447,32 +489,54 @@ def process_grib_to_array(grib_path, param_config, want_raster=True, target_date
             longitude=(((ds.longitude + 180) % 360) - 180)
         ).sortby('longitude')
 
-    # 🌟 Wind Speed: if both u and v components are present, calculate magnitude sqrt(u^2 + v^2)
+    # 🌟 Lapse Rate (700-500mb) or Wind Speed or Standard Scalar
     grib_var = param_config["grib_param"]
-    if "u" in ds and "v" in ds:
+    pid = param_config.get("id", "").lower()
+
+    if pid.startswith("lr700_500") and "t" in ds and "z" in ds:
+        level_coord = next((c for c in ds["t"].coords if "isobaric" in c.lower() or "level" in c.lower()), "isobaricInhPa")
+        t7 = np.squeeze(ds["t"].sel({level_coord: 700}).values)
+        t5 = np.squeeze(ds["t"].sel({level_coord: 500}).values)
+        z7 = np.squeeze(ds["z"].sel({level_coord: 700}).values) / 9.80665
+        z5 = np.squeeze(ds["z"].sel({level_coord: 500}).values) / 9.80665
+        dz_km = np.maximum(0.5, (z5 - z7) / 1000.0)
+        raw_arr_k = -(t5 - t7) / dz_km
+    elif "u" in ds and "v" in ds:
         raw_arr_k = np.hypot(np.squeeze(ds["u"].values), np.squeeze(ds["v"].values))
+    elif "u10" in ds and "v10" in ds:
+        raw_arr_k = np.hypot(np.squeeze(ds["u10"].values), np.squeeze(ds["v10"].values))
     else:
         target_var = grib_var if (isinstance(grib_var, str) and grib_var in ds) else list(ds.data_vars)[0]
-        data_array = ds[target_var]
-        raw_arr_k = np.squeeze(data_array.values)
+        raw_arr_k = np.squeeze(ds[target_var].values)
 
     ds.close()
 
     if param_config.get("category_mode"):
         return np.nan_to_num(raw_arr_k, nan=0.0).clip(0, 255).astype(np.uint8), []
 
-    # 🌟 500mb Height Anomaly Calculation (Option 1: Z500 - Climatology)
-    if "anom" in param_config.get("id", "").lower() or param_config.get("is_anomaly"):
-        target_unit = param_config.get("unit", "m").lower()
-        scale_div = 98.0665 if target_unit in {"dam"} else 9.80665
-        hgt = raw_arr_k / scale_div
+    # 🌟 Universal Valid-Time Anomaly Subtraction (All 19 HF ERA5 Baselines)
+    if param_config.get("is_anomaly") or pid.endswith("_anom"):
+        clim_key = param_config.get("clim_key")
+        anom_kind = param_config.get("anom_kind", "height")
 
-        clim = get_climatology_grid(param_config["id"], target_date, hgt.shape, unit=target_unit)
-        if clim is None:
-            # Graceful fallback: zonal-mean baseline until a climatology file is placed
-            clim = np.tile(np.nanmean(hgt, axis=1, keepdims=True), (1, hgt.shape[1]))
-
-        raw_arr_k = hgt - clim
+        if anom_kind == "precip_window":
+            # Raw precip returned in mm for interval differencing inside run_master_pipeline
+            raw_arr_k = np.nan_to_num(raw_arr_k, nan=0.0).astype(np.float32) * 1000.0
+        elif clim_key:
+            clim = get_climatology_grid(clim_key, target_date, chosen_run, step, raw_arr_k.shape)
+            if anom_kind == "height":
+                val = raw_arr_k / 9.80665  # m^2/s^2 -> meters
+                raw_arr_k = val - clim
+            elif anom_kind == "mslp":
+                val = raw_arr_k / 100.0    # Pa -> hPa
+                raw_arr_k = val - clim
+            elif anom_kind == "pwat":
+                raw_arr_k = (raw_arr_k - clim) * 0.0393701  # mm -> inches
+            elif anom_kind == "wind":
+                raw_arr_k = (raw_arr_k - clim) * 1.943844   # m/s -> kts
+            else:
+                # Temperature (K - K = ΔK/ΔC) & Lapse Rate (°C/km)
+                raw_arr_k = raw_arr_k - clim
 
     # 🌟 Unit Conversions for Contouring
     elif param_config.get("unit") == "dam" or str(param_config.get("grib_param", "")).lower() in {"z", "gh", "hgt"}:
@@ -525,7 +589,9 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
             has_contours = bool(contour_sources)
             raster_config = {**param_config, "contours": []} if has_contours else param_config
             is_interval = bool(param_config.get("interval_hours") or re.search(r'[-_]?(6|24)h(?:r)?$', param_config.get("id", "").lower()))
-            frame_arr, contour_levels = process_grib_to_array(grib_file, raster_config, target_date=target_date, want_raw=is_interval)
+            frame_arr, contour_levels = process_grib_to_array(
+                grib_file, raster_config, target_date=target_date, chosen_run=chosen_run, step=step, want_raw=is_interval
+            )
             contour_levels = list(contour_levels)
             ptype_arr = None
 
@@ -582,7 +648,7 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
                             if c_src.get("type") == "thickness":
                                 levels = process_thickness_grib(c_grib_file, c_src)
                             else:
-                                c_cfg = {**param_config, **c_src}
+                                c_cfg = {**param_config, **c_src, "id": c_id, "is_anomaly": False}
                                 _, levels = process_grib_to_array(
                                     c_grib_file, c_cfg, want_raster=False, target_date=target_date
                                 )
@@ -884,17 +950,29 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
 
     if interval_h:
         diff_results = {}
+        is_precip_anom = param_config.get("anom_kind") == "precip_window"
+        clim_key = param_config.get("clim_key")
+
         for s in sorted_steps:
             target_prev = s - interval_h
             if target_prev <= 0:
                 prev_arr = results.get(0, 0.0)
+                actual_span_h = max(1, s)
             else:
                 candidates = [st for st in sorted_steps if st <= target_prev]
                 prev_s = max(candidates) if candidates else None
                 prev_arr = results[prev_s] if prev_s is not None else 0.0
+                actual_span_h = max(1, s - (prev_s or 0))
 
-            diff = np.maximum(0.0, results[s] - prev_arr)
-            diff_results[s] = normalize_array(diff, param_config)
+            diff_mm = np.maximum(0.0, results[s] - prev_arr)
+            if is_precip_anom and clim_key:
+                clim_mm = get_climatology_grid(clim_key, target_date, CHOSEN_RUN, s, diff_mm.shape)
+                if actual_span_h < interval_h:
+                    clim_mm = clim_mm * (actual_span_h / float(interval_h))
+                anom_in = (diff_mm - clim_mm) * 0.0393701
+                diff_results[s] = normalize_array(anom_in, param_config)
+            else:
+                diff_results[s] = normalize_array(diff_mm, param_config)
         results = diff_results
 
     frame_arrays = [results[s] for s in sorted_steps]
@@ -1071,7 +1149,17 @@ if __name__ == "__main__":
         if os.path.exists(CONFIG_FILE_PATH):
             with open(CONFIG_FILE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                target_params = list(data.get("parameters", {}).keys())
+                all_keys = list(data.get("parameters", {}).keys())
+                all_set = set(all_keys)
+                ordered = []
+                for pair in PRIORITY_PARAM_PAIRS:
+                    for pk in pair:
+                        if pk in all_set and pk not in ordered:
+                            ordered.append(pk)
+                for pk in all_keys:
+                    if pk not in ordered:
+                        ordered.append(pk)
+                target_params = ordered
         else:
             target_params = ["2t"]
 
