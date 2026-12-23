@@ -551,7 +551,7 @@
       "is_anomaly": true,
       "clim_key": "z100",
       "anom_kind": "height",
-      "scaling": { "mode": "linear", "min_val": -500.0, "max_val": 500.0 },
+      "scaling": { "mode": "linear", "min_val": -1000.0, "max_val": 1000.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -573,7 +573,7 @@
       "is_anomaly": true,
       "clim_key": "z50",
       "anom_kind": "height",
-      "scaling": { "mode": "linear", "min_val": -500.0, "max_val": 500.0 },
+      "scaling": { "mode": "linear", "min_val": -1000.0, "max_val": 1000.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -594,7 +594,7 @@
       "is_anomaly": true,
       "clim_key": "2t",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -30.0, "max_val": 33.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -616,7 +616,7 @@
       "is_anomaly": true,
       "clim_key": "t850",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -36.0, "max_val": 36.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -638,7 +638,7 @@
       "is_anomaly": true,
       "clim_key": "t700",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -36.0, "max_val": 36.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -660,7 +660,7 @@
       "is_anomaly": true,
       "clim_key": "t500",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -36.0, "max_val": 36.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -682,7 +682,7 @@
       "is_anomaly": true,
       "clim_key": "t100",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -36.0, "max_val": 36.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -704,7 +704,7 @@
       "is_anomaly": true,
       "clim_key": "t50",
       "anom_kind": "temp",
-      "scaling": { "mode": "linear", "min_val": -22.2222, "max_val": 22.2222 },
+      "scaling": { "mode": "linear", "min_val": -36.0, "max_val": 36.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -725,7 +725,7 @@
       "is_anomaly": true,
       "clim_key": "mslp",
       "anom_kind": "mslp",
-      "scaling": { "mode": "linear", "min_val": -40.0, "max_val": 40.0 },
+      "scaling": { "mode": "linear", "min_val": -52.0, "max_val": 52.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
