@@ -878,7 +878,7 @@
       "is_anomaly": true,
       "clim_key": "lr700_500",
       "anom_kind": "lapse",
-      "scaling": { "mode": "linear", "min_val": -4.0, "max_val": 4.0 },
+      "scaling": { "mode": "linear", "min_val": -10.0, "max_val": 10.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
