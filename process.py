@@ -318,6 +318,56 @@ def assemble_contour_file(steps):
         parts.append(entry["blob"])
     return b"".join(parts)
 
+def compute_apparent_temperature_k(t_k, d_k, u_ms, v_ms):
+    """
+    Computes 2m Apparent Temperature (Wind Chill when cold & windy,
+    NOAA Rothfusz Heat Index when warm & humid, otherwise raw 2m temp).
+    Returns values in Kelvin.
+    """
+    t_f = (t_k - 273.15) * 1.8 + 32.0
+    d_c = d_k - 273.15
+    t_c = t_k - 273.15
+
+    # Vapor pressure & Relative Humidity
+    e = 6.112 * np.exp((17.67 * d_c) / np.maximum(1e-4, d_c + 243.5))
+    es = 6.112 * np.exp((17.67 * t_c) / np.maximum(1e-4, t_c + 243.5))
+    rh = np.clip(100.0 * (e / np.maximum(1e-4, es)), 0.0, 100.0)
+
+    wind_mph = np.hypot(u_ms, v_ms) * 2.236936
+
+    # 1. Base Apparent Temp = Air Temp
+    app_f = t_f.copy()
+
+    # 2. Wind Chill (T <= 50°F and Wind >= 3 mph)
+    wc_mask = (t_f <= 50.0) & (wind_mph >= 3.0)
+    if np.any(wc_mask):
+        w_pow = np.power(np.maximum(0.1, wind_mph[wc_mask]), 0.16)
+        app_f[wc_mask] = (
+            35.74
+            + 0.6215 * t_f[wc_mask]
+            - 35.75 * w_pow
+            + 0.4275 * t_f[wc_mask] * w_pow
+        )
+
+    # 3. NOAA Rothfusz Heat Index (T >= 80°F)
+    hi_mask = (t_f >= 80.0)
+    if np.any(hi_mask):
+        t_m = t_f[hi_mask]
+        r_m = rh[hi_mask]
+        hi = (
+            -42.379
+            + 2.04901523 * t_m
+            + 10.14333127 * r_m
+            - 0.22475541 * t_m * r_m
+            - 0.00683783 * (t_m ** 2)
+            - 0.05481717 * (r_m ** 2)
+            + 0.00122874 * (t_m ** 2) * r_m
+            + 0.00085282 * t_m * (r_m ** 2)
+            - 0.00000199 * (t_m ** 2) * (r_m ** 2)
+        )
+        app_f[hi_mask] = np.maximum(t_m, hi)
+
+    return (app_f - 32.0) / 1.8 + 273.15
 
 def normalize_array(raw_arr, param_config):
     """
@@ -504,11 +554,16 @@ def process_grib_to_array(grib_path, param_config, want_raster=True, target_date
         raw_arr_k = -(t5 - t7) / dz_km
     elif "u" in ds and "v" in ds:
         raw_arr_k = np.hypot(np.squeeze(ds["u"].values), np.squeeze(ds["v"].values))
-    elif "u10" in ds and "v10" in ds:
-        raw_arr_k = np.hypot(np.squeeze(ds["u10"].values), np.squeeze(ds["v10"].values))
+    elif ("10u" in ds and "10v" in ds) or ("u10" in ds and "v10" in ds):
+        u_k = "10u" if "10u" in ds else "u10"
+        v_k = "10v" if "10v" in ds else "v10"
+        raw_arr_k = np.hypot(np.squeeze(ds[u_k].values), np.squeeze(ds[v_k].values))
     else:
         target_var = grib_var if (isinstance(grib_var, str) and grib_var in ds) else list(ds.data_vars)[0]
         raw_arr_k = np.squeeze(ds[target_var].values)
+        if raw_arr_k.ndim == 3 and pid.startswith("omega"):
+            # Multi-level vertical velocity layer mean (e.g. 850-700mb or 700-500mb)
+            raw_arr_k = np.mean(raw_arr_k, axis=0)
 
     ds.close()
 
@@ -578,20 +633,56 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
     if "levelist" in param_config:
         retrieve_kwargs["levelist"] = param_config["levelist"]
 
+    pid = param_config.get("id", "")
+
+    # Specialized retrieval for 2m Apparent Temperature (requires 2t, 2d, 10u, 10v)
+    if pid == "feels_like":
+        grib_t = f"{model_name}_feels_t_{step:03d}.grib2"
+        grib_w = f"{model_name}_feels_w_{step:03d}.grib2"
+        try:
+            with tm("download"):
+                client.retrieve(date=target_date, time=int(chosen_run), step=step, type="fc", levtype="sfc", param=["2t", "2d"], target=grib_t)
+                client.retrieve(date=target_date, time=int(chosen_run), step=step, type="fc", levtype="sfc", param=["10u", "10v"], target=grib_w)
+
+            with xr.open_dataset(grib_t, engine="cfgrib", backend_kwargs={"errors": "ignore"}) as ds_t:
+                var_t = "2t" if "2t" in ds_t else ("t2m" if "t2m" in ds_t else list(ds_t.data_vars)[0])
+                var_d = "2d" if "2d" in ds_t else ("d2m" if "d2m" in ds_t else list(ds_t.data_vars)[1])
+                t_k = np.squeeze(ds_t[var_t].values)
+                d_k = np.squeeze(ds_t[var_d].values)
+
+            with xr.open_dataset(grib_w, engine="cfgrib", backend_kwargs={"errors": "ignore"}) as ds_w:
+                u_k = "10u" if "10u" in ds_w else ("u10" if "u10" in ds_w else list(ds_w.data_vars)[0])
+                v_k = "10v" if "10v" in ds_w else ("v10" if "v10" in ds_w else list(ds_w.data_vars)[1])
+                u_ms = np.squeeze(ds_w[u_k].values)
+                v_ms = np.squeeze(ds_w[v_k].values)
+
+            app_k = compute_apparent_temperature_k(t_k, d_k, u_ms, v_ms)
+            frame_arr = normalize_array(app_k, param_config)
+            packed = pack_step([])
+            return step, frame_arr, packed, None
+        except Exception as e:
+            print(f"  ❌ [{pid}] Error calculating feels_like F{step:03d}: {e}")
+            return step, None, None, None
+        finally:
+            for gf in (grib_t, grib_w):
+                if os.path.exists(gf):
+                    try: os.remove(gf)
+                    except Exception: pass
+
     try:
         with tm("download"):
             client.retrieve(**retrieve_kwargs)
         if os.path.exists(grib_file):
-            # Support multiple contour sources (contour_sources) or legacy single (contour_source)
             contour_sources = param_config.get("contour_sources")
             if not contour_sources and param_config.get("contour_source"):
                 contour_sources = [param_config["contour_source"]]
 
             has_contours = bool(contour_sources)
             raster_config = {**param_config, "contours": []} if has_contours else param_config
-            is_interval = bool(param_config.get("interval_hours") or re.search(r'[-_]?(6|24)h(?:r)?$', param_config.get("id", "").lower()))
+            is_interval = bool(param_config.get("interval_hours") or re.search(r'[-_]?(6|24|48)h(?:r)?$', pid.lower()))
+            want_raw = is_interval or bool(param_config.get("is_max_accum"))
             frame_arr, contour_levels = process_grib_to_array(
-                grib_file, raster_config, target_date=target_date, chosen_run=chosen_run, step=step, want_raw=is_interval
+                grib_file, raster_config, target_date=target_date, chosen_run=chosen_run, step=step, want_raw=want_raw
             )
             contour_levels = list(contour_levels)
             ptype_arr = None
@@ -949,7 +1040,21 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
         if match:
             interval_h = int(match.group(1))
 
-    if interval_h:
+    # 🌟 Cumulative Maximum Accumulation (e.g. max_gust10)
+    if param_config.get("is_max_accum"):
+        accum_results = {}
+        running_max = None
+        for s in sorted_steps:
+            arr = results[s]
+            if running_max is None:
+                running_max = arr.copy()
+            else:
+                running_max = np.maximum(running_max, arr)
+            accum_results[s] = normalize_array(running_max, param_config)
+        results = accum_results
+
+    # 🌟 Interval Accumulation Differencing (e.g. 6h / 24h / 48h Snowfall or Precipitation)
+    elif interval_h:
         diff_results = {}
         is_precip_anom = param_config.get("anom_kind") == "precip_window"
         clim_key = param_config.get("clim_key")
