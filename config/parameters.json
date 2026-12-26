@@ -430,7 +430,7 @@
     },
     "pva": {
       "id": "pva",
-      "name": "500mb Height & Vort",
+      "name": "500mb Relative Vorticity",
       "grib_param": "vo",
       "levtype": "pl",
       "levelist": 500,
@@ -470,8 +470,8 @@
         "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
         "run_contours": "{model}_z500_{date}_{run}z_contours.json",
         "latest_contours": "{model}_z500_contours.json",
-        "run_manifest": "{model}_z500_{date}_{run}z_manifest.json",
-        "latest_manifest": "{model}_z500_manifest.json"
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
       }
     },
     "z500_anom": {
