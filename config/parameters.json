@@ -2057,7 +2057,7 @@
       "levelist": [1000, 925, 850, 700],
       "type": "fc",
       "unit": "kg/m/s",
-      "scaling": { "mode": "linear", "min_val": 7.0, "max_val": 80.0 },
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 2000.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2077,7 +2077,7 @@
       "levelist": [850, 700],
       "type": "fc",
       "unit": "kg/m/s",
-      "scaling": { "mode": "linear", "min_val": 7.0, "max_val": 80.0 },
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 1200.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2097,7 +2097,7 @@
       "levelist": [850, 700, 600, 500],
       "type": "fc",
       "unit": "kg/m/s",
-      "scaling": { "mode": "linear", "min_val": 7.0, "max_val": 80.0 },
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 2000.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2117,7 +2117,7 @@
       "levelist": [700, 600, 500],
       "type": "fc",
       "unit": "kg/m/s",
-      "scaling": { "mode": "linear", "min_val": 7.0, "max_val": 80.0 },
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 1200.0 },
       "contours": [],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",

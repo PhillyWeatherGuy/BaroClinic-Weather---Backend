@@ -740,7 +740,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             q_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "q", levels, f"{pref}_q.grib2")
             u_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "u", levels, f"{pref}_u.grib2")
             v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", levels, f"{pref}_v.grib2")
-            val = diag.compute_ivt_or_layer_transport(q_d, u_d, v_d, levels, as_mean_gkg_ms=(kind == "moisture_transport"))
+            val = diag.compute_ivt_or_layer_transport(q_d, u_d, v_d, levels, as_mean_gkg_ms=False)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
             return step, normalize_array(val, param_config), pack_step([]), None
 
