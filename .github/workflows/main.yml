@@ -17,7 +17,7 @@ on:
         required: false
         type: string
 
-# One job per run, so different runs never wait on each other
+# One workflow run per model cycle, so different runs never wait on each other
 concurrency:
   group: ecmwf-${{ inputs.date || 'auto' }}-${{ inputs.run || 'auto' }}
   cancel-in-progress: false
@@ -25,6 +25,27 @@ concurrency:
 jobs:
   build-and-plot:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: batch-1-core
+            prune_flag: --prune
+            params: "2t prate 2t_anom z500_anom asnow tp mslp_anom pwat_anom asnow_6h asnow_24h asnow_48h tp_6h tp_24h 2d pwat cape feels_like w10 gust10 max_gust10 tcc lcc mcc hcc"
+          - name: batch-2-temps-heights
+            prune_flag: --no-prune
+            params: "t850_anom t1000 t500_anom t925 t700_anom t850 t100_anom t700 t50_anom t600 t10_anom t500 z850_anom t400 z700_anom t300 z100_anom t250 z50_anom t200 theta_2pvu t100 z500 t50"
+          - name: batch-3-winds-omega-ivt
+            prune_flag: --no-prune
+            params: "pva w250 w300 w500 w700 w850 w925 w100 w50 w10_mb w100_anom w50_anom t10 omega850 ivt vo850 kuchera vo700 omega700 omega500 omega850_700 omega700_500"
+          - name: batch-4-rh-moisture-fzra
+            prune_flag: --no-prune
+            params: "kuchera_6h rh1000 kuchera_24h rh975 fzra rh950 fzra_6h rh925 mt_1000_700 rh900 mt_850_700 rh850 mt_850_500 rh800 mt_700_500 rh700 tp_5d_anom rh600 tp_7d_anom rh500 tp_10d_anom rh400"
+          - name: batch-5-dynamics-winter
+            prune_flag: --no-prune
+            params: "kuchera_48h rh300 fzra_24h rh250 fzra_48h sdepth tadv_1000 sdepth_6h tadv_925 sdepth_24h tadv_850 sdepth_48h tadv_700 lr700_500_anom qdiv_700_500 qvec_850 qdiv_850_500 qvec_700 qdiv_500_300 qvec_500 sepv_700_500 sepv_850_700"
+
+    name: ECMWF ${{ matrix.name }}
 
     steps:
     - name: Checkout Repository
@@ -55,8 +76,9 @@ jobs:
         RUN_DATE: ${{ inputs.date }}
         RUN_HOUR: ${{ inputs.run }}
       run: |
+        PARAMS="${{ matrix.params }}"
         if [ -n "$RUN_DATE" ] && [ -n "$RUN_HOUR" ]; then
-          python process.py --date "$RUN_DATE" --run "$RUN_HOUR"
+          python process.py --date "$RUN_DATE" --run "$RUN_HOUR" ${{ matrix.prune_flag }} $PARAMS
         else
-          python process.py
+          python process.py ${{ matrix.prune_flag }} $PARAMS
         fi
