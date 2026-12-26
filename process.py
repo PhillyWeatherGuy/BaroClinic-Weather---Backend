@@ -21,6 +21,7 @@ import boto3
 import contourpy
 import gzip
 import struct
+import diagnostics as diag
 
 os.environ["GDAL_NUM_THREADS"] = "ALL_CPUS"
 os.environ.setdefault("TQDM_DISABLE", "1")   # silence download progress bars (best effort)
@@ -274,9 +275,15 @@ def extract_contour_levels(raw_arr_k, contours_config=None, contour_settings=Non
                 data_min = float(np.nanmin(valid_values))
                 data_max = float(np.nanmax(valid_values))
                 if np.isfinite(data_min) and np.isfinite(data_max) and data_max > data_min:
-                    start = math.ceil(data_min / interval) * interval
-                    end = math.floor(data_max / interval) * interval
-                    explicit_levels = [float(v) for v in np.arange(start, end + (interval * 0.5), interval)]
+                    if "start" in c_def:
+                        min_start = float(c_def["start"])
+                        if data_max >= min_start:
+                            end = math.floor(data_max / interval) * interval + (interval * 0.5)
+                            explicit_levels = [float(v) for v in np.arange(min_start, end, interval) if v <= data_max]
+                    else:
+                        start = math.ceil(data_min / interval) * interval
+                        end = math.floor(data_max / interval) * interval
+                        explicit_levels = [float(v) for v in np.arange(start, end + (interval * 0.5), interval)]
                 break
             if "target" in c_def:
                 explicit_levels.append(float(c_def["target"]))
@@ -614,6 +621,178 @@ def process_grib_to_array(grib_path, param_config, want_raster=True, target_date
 
     return arr_8bit, contour_levels
 
+def _open_sorted_pl_dict(grib_path, var_hint, levels):
+    with xr.open_dataset(grib_path, engine="cfgrib", backend_kwargs={"errors": "ignore"}) as ds:
+        if "lon" in ds.coords:
+            ds = ds.rename({"lon": "longitude"})
+        if "lat" in ds.coords:
+            ds = ds.rename({"lat": "latitude"})
+        ds = ds.sortby("latitude", ascending=False)
+        if ds.longitude.max() > 180:
+            ds = ds.assign_coords(longitude=(((ds.longitude + 180) % 360) - 180)).sortby("longitude")
+
+        lats = ds.latitude.values.astype(np.float32)
+        lons = ds.longitude.values.astype(np.float32)
+        vname = var_hint if var_hint in ds else list(ds.data_vars)[0]
+        da = ds[vname]
+        lvl_coord = next((c for c in da.coords if "isobaric" in c.lower() or "level" in c.lower()), None)
+
+        out = {}
+        if lvl_coord and da[lvl_coord].ndim >= 1 and da[lvl_coord].size > 1:
+            for l in levels:
+                out[int(l)] = np.squeeze(da.sel({lvl_coord: int(l)}).values).astype(np.float32)
+        else:
+            out[int(levels[0])] = np.squeeze(da.values).astype(np.float32)
+        return out, lats, lons
+
+
+def _retrieve_pl_dict(client, target_date, chosen_run, step, param_name, levels, tmp_path):
+    lvls = [int(l) for l in (levels if isinstance(levels, list) else [levels])]
+    try:
+        with tm("download"):
+            client.retrieve(
+                date=target_date,
+                time=int(chosen_run),
+                step=step,
+                type="fc",
+                levtype="pl",
+                levelist=lvls[0] if len(lvls) == 1 else lvls,
+                param=[param_name],
+                target=tmp_path
+            )
+        if os.path.exists(tmp_path):
+            return _open_sorted_pl_dict(tmp_path, param_name, lvls)
+    finally:
+        if os.path.exists(tmp_path):
+            try: os.remove(tmp_path)
+            except Exception: pass
+    return None, None, None
+
+
+def _retrieve_sfc_arr(client, target_date, chosen_run, step, param_name, tmp_path, category_mode=False):
+    try:
+        with tm("download"):
+            client.retrieve(
+                date=target_date,
+                time=int(chosen_run),
+                step=step,
+                type="fc",
+                levtype="sfc",
+                param=[param_name],
+                target=tmp_path
+            )
+        if os.path.exists(tmp_path):
+            with xr.open_dataset(tmp_path, engine="cfgrib", backend_kwargs={"errors": "ignore"}) as ds:
+                if "lon" in ds.coords:
+                    ds = ds.rename({"lon": "longitude"})
+                if "lat" in ds.coords:
+                    ds = ds.rename({"lat": "latitude"})
+                ds = ds.sortby("latitude", ascending=False)
+                if ds.longitude.max() > 180:
+                    ds = ds.assign_coords(longitude=(((ds.longitude + 180) % 360) - 180)).sortby("longitude")
+                vname = param_name if param_name in ds else list(ds.data_vars)[0]
+                arr = np.squeeze(ds[vname].values)
+                if category_mode:
+                    return np.nan_to_num(arr, nan=0.0).clip(0, 255).astype(np.uint8)
+                return np.nan_to_num(arr, nan=0.0).astype(np.float32)
+    finally:
+        if os.path.exists(tmp_path):
+            try: os.remove(tmp_path)
+            except Exception: pass
+    return None
+
+
+def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name):
+    pid = param_config["id"]
+    kind = param_config["derived"]
+    levels = param_config.get("levelist", [])
+    pref = f"{model_name}_{pid}_{step:03d}"
+
+    try:
+        if kind == "temp_adv_fronto":
+            lvl = int(levels[0] if isinstance(levels, list) else levels)
+            t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", [lvl], f"{pref}_t.grib2")
+            u_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "u", [lvl], f"{pref}_u.grib2")
+            v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", [lvl], f"{pref}_v.grib2")
+            adv, fronto = diag.compute_temp_advection_and_frontogenesis(t_d[lvl], u_d[lvl], v_d[lvl], lats, lons)
+            frame_arr = normalize_array(adv, param_config)
+            c_levels = extract_contour_levels(fronto, param_config.get("contours", []), param_config.get("contours_settings"))
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, frame_arr, pack_step(c_levels), None
+
+        elif kind == "q_vector":
+            lvl = int(levels[0] if isinstance(levels, list) else levels)
+            t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", [lvl], f"{pref}_t.grib2")
+            z_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "z", [lvl], f"{pref}_z.grib2")
+            q_mag, _ = diag.compute_q_vector(t_d[lvl], z_d[lvl], lvl, lats, lons)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, normalize_array(q_mag, param_config), pack_step([]), None
+
+        elif kind == "q_div_layer":
+            t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", levels, f"{pref}_t.grib2")
+            z_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "z", levels, f"{pref}_z.grib2")
+            divs = [diag.compute_q_vector(t_d[int(l)], z_d[int(l)], int(l), lats, lons)[1] for l in levels]
+            mean_div = np.mean(np.stack(divs, axis=0), axis=0)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, normalize_array(mean_div, param_config), pack_step([]), None
+
+        elif kind in ("ivt", "moisture_transport"):
+            q_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "q", levels, f"{pref}_q.grib2")
+            u_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "u", levels, f"{pref}_u.grib2")
+            v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", levels, f"{pref}_v.grib2")
+            val = diag.compute_ivt_or_layer_transport(q_d, u_d, v_d, levels, as_mean_gkg_ms=(kind == "moisture_transport"))
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, normalize_array(val, param_config), pack_step([]), None
+
+        elif kind == "sepv_layer":
+            p_bot, p_top = max(levels), min(levels)
+            t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", [p_bot, p_top], f"{pref}_t.grib2")
+            u_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "u", [p_bot, p_top], f"{pref}_u.grib2")
+            v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", [p_bot, p_top], f"{pref}_v.grib2")
+            sepv = diag.compute_layer_sepv(t_d[p_bot], u_d[p_bot], v_d[p_bot], p_bot, t_d[p_top], u_d[p_top], v_d[p_top], p_top, lats, lons)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, normalize_array(sepv, param_config), pack_step([]), None
+
+        elif kind == "theta_2pvu":
+            t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", levels, f"{pref}_t.grib2")
+            u_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "u", levels, f"{pref}_u.grib2")
+            v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", levels, f"{pref}_v.grib2")
+            th = diag.compute_2pvu_theta(t_d, u_d, v_d, levels, lats, lons, target_pvu=2.0)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, normalize_array(th, param_config), pack_step([]), None
+
+        elif kind == "kuchera_snow":
+            sf_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "sf", f"{pref}_sf.grib2")
+            t_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", [1000, 925, 850, 700, 600, 500], f"{pref}_t.grib2")
+            if sf_m is None or not t_d:
+                return step, None, None, None
+            slr = diag.compute_kuchera_slr(t_d)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, {"sf_in": sf_m * 39.3701, "slr": slr}, pack_step([]), None
+
+        elif kind == "snow_depth":
+            sd_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "sd", f"{pref}_sd.grib2")
+            rsn = _retrieve_sfc_arr(client, target_date, chosen_run, step, "rsn", f"{pref}_rsn.grib2")
+            if sd_m is None:
+                return step, None, None, None
+            if rsn is None:
+                rsn = np.full_like(sd_m, 150.0)
+            depth_in = diag.compute_snow_depth_inches(sd_m, rsn)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, depth_in, pack_step([]), None
+
+        elif kind == "fzra":
+            tp_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "tp", f"{pref}_tp.grib2")
+            ptype = _retrieve_sfc_arr(client, target_date, chosen_run, step, "ptype", f"{pref}_pt.grib2", category_mode=True)
+            if tp_m is None or ptype is None:
+                return step, None, None, None
+            is_fzra = np.isin(ptype, [3, 4, 12]).astype(np.float32)
+            print(f"  ⚡ [{pid}] Processed F{step:03d}")
+            return step, {"tp_in": tp_m * 39.3701, "is_fzra": is_fzra}, pack_step([]), None
+
+    except Exception as e:
+        print(f"  ❌ [{pid}] Derived error F{step:03d}: {e}")
+    return step, None, None, None
 
 def fetch_and_process_step(client, target_date, chosen_run, step, param_config, model_name):
     patterns = param_config["filename_patterns"]
@@ -632,6 +811,9 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
 
     if "levelist" in param_config:
         retrieve_kwargs["levelist"] = param_config["levelist"]
+
+    if param_config.get("derived"):
+        return fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name)
 
     pid = param_config.get("id", "")
 
@@ -1039,6 +1221,72 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
         match = re.search(r'[-_]?(6|24)h(?:r)?$', param_config.get("id", "").lower())
         if match:
             interval_h = int(match.group(1))
+
+    derived_kind = param_config.get("derived")
+
+    # 🌟 Kuchera Snowfall Accumulation (total, 6h, 24h, 48h)
+    if derived_kind == "kuchera_snow":
+        inc_by_step = {}
+        for idx, s in enumerate(sorted_steps):
+            if idx == 0:
+                inc_by_step[s] = np.zeros_like(results[s]["sf_in"], dtype=np.float32)
+            else:
+                prev_s = sorted_steps[idx - 1]
+                d_sf = np.maximum(0.0, results[s]["sf_in"] - results[prev_s]["sf_in"])
+                inc_by_step[s] = d_sf * results[s]["slr"]
+        out_res = {}
+        running = np.zeros_like(inc_by_step[sorted_steps[0]], dtype=np.float32)
+        cum_by_step = {}
+        for s in sorted_steps:
+            running = running + inc_by_step[s]
+            cum_by_step[s] = running.copy()
+            if interval_h:
+                cands = [st for st in sorted_steps if st <= s - interval_h]
+                base = cum_by_step[max(cands)] if cands else 0.0
+                out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+            else:
+                out_res[s] = normalize_array(running, param_config)
+        results = out_res
+
+    # 🌟 Freezing Rain Accumulation (total, 6h, 24h, 48h)
+    elif derived_kind == "fzra":
+        inc_by_step = {}
+        for idx, s in enumerate(sorted_steps):
+            if idx == 0:
+                inc_by_step[s] = np.zeros_like(results[s]["tp_in"], dtype=np.float32)
+            else:
+                prev_s = sorted_steps[idx - 1]
+                d_tp = np.maximum(0.0, results[s]["tp_in"] - results[prev_s]["tp_in"])
+                inc_by_step[s] = d_tp * results[s]["is_fzra"]
+        out_res = {}
+        running = np.zeros_like(inc_by_step[sorted_steps[0]], dtype=np.float32)
+        cum_by_step = {}
+        for s in sorted_steps:
+            running = running + inc_by_step[s]
+            cum_by_step[s] = running.copy()
+            if interval_h:
+                cands = [st for st in sorted_steps if st <= s - interval_h]
+                base = cum_by_step[max(cands)] if cands else 0.0
+                out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+            else:
+                out_res[s] = normalize_array(running, param_config)
+        results = out_res
+
+    # 🌟 Snow Depth Change (total, 6h, 24h, 48h)
+    elif derived_kind == "snow_depth":
+        out_res = {}
+        base0 = results[sorted_steps[0]]
+        for s in sorted_steps:
+            if interval_h:
+                cands = [st for st in sorted_steps if st <= s - interval_h]
+                base = results[max(cands)] if cands else base0
+            else:
+                base = base0
+            out_res[s] = normalize_array(np.maximum(0.0, results[s] - base), param_config)
+        results = out_res
+
+    # 🌟 Cumulative Maximum Accumulation (e.g. max_gust10)
+    elif param_config.get("is_max_accum"):
 
     # 🌟 Cumulative Maximum Accumulation (e.g. max_gust10)
     if param_config.get("is_max_accum"):
