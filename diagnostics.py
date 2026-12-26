@@ -197,15 +197,18 @@ def compute_layer_sepv(t_bot, u_bot, v_bot, p_bot, t_top, u_top, v_top, p_top, l
     zeta = d_dx(v_mid, dx) - d_dy(u_mid, dy)
     abs_vort = f + zeta
 
-    # Ertel PV formula with θe* (1 PVU = 1e-6 K m^2 / (kg s))
-    sepv = -GRAVITY * (dv_dp * dte_dx - du_dp * dte_dy + abs_vort * dte_dp) * 1e6
+    # Ertel PV formula in pressure coordinates with θe* (1 PVU = 1e-6 K m^2 / (kg s)):
+    # PV = -g * [(ζ_p + f) ∂θ/∂p + (∂u/∂p)(∂θ/∂y) - (∂v/∂p)(∂θ/∂x)]
+    sepv = -GRAVITY * (du_dp * dte_dy - dv_dp * dte_dx + abs_vort * dte_dp) * 1e6
     return np.clip(sepv, -20.0, 20.0).astype(np.float32)
 
 
 def compute_2pvu_theta(t_dict, u_dict, v_dict, levels_hpa, lats, lons, target_pvu=2.0):
     """
     Finds the dynamic tropopause (|PV| = 2.0 PVU) across upper pressure levels
-    and vertically interpolates Potential Temperature θ (K), clamped to [170, 550] K.
+    using full pressure-coordinate Ertel PV (including the baroclinic tilting term)
+    and searches top-down so tropopause folds match standard dynamic tropopause maps.
+    Interpolates Potential Temperature θ (K), clamped to [170, 550] K.
     """
     dx, dy, f = grid_metrics(lats, lons)
     lvls = sorted([int(l) for l in levels_hpa], reverse=True)  # e.g. 500 -> 100
@@ -213,28 +216,42 @@ def compute_2pvu_theta(t_dict, u_dict, v_dict, levels_hpa, lats, lons, target_pv
     H, W = lats.shape[0], lons.shape[0]
 
     p_pa = np.array([l * 100.0 for l in lvls], dtype=np.float32)
+    u_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
+    v_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
     theta_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
     abs_vort_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
+    dtheta_dx_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
+    dtheta_dy_3d = np.zeros((n_lvl, H, W), dtype=np.float32)
 
     for i, l in enumerate(lvls):
-        t_s = smooth_2d(t_dict[l], sigma=1.2)
-        u_s = smooth_2d(u_dict[l], sigma=1.2)
-        v_s = smooth_2d(v_dict[l], sigma=1.2)
+        t_s = smooth_2d(t_dict[l], sigma=0.7)
+        u_s = smooth_2d(u_dict[l], sigma=0.7)
+        v_s = smooth_2d(v_dict[l], sigma=0.7)
+        u_3d[i] = u_s
+        v_3d[i] = v_s
         theta_3d[i] = t_s * ((1000.0 / float(l)) ** KAPPA)
         abs_vort_3d[i] = f + (d_dx(v_s, dx) - d_dy(u_s, dy))
+        dtheta_dx_3d[i] = d_dx(theta_3d[i], dx)
+        dtheta_dy_3d[i] = d_dy(theta_3d[i], dy)
 
     dtheta_dp = np.gradient(theta_3d, p_pa, axis=0)
-    pv_3d = np.abs(-GRAVITY * abs_vort_3d * dtheta_dp * 1e6)
+    du_dp = np.gradient(u_3d, p_pa, axis=0)
+    dv_dp = np.gradient(v_3d, p_pa, axis=0)
 
-    # Search upward from bottom level (500 hPa) for first crossing of target_pvu
+    # Full pressure-coordinate Ertel PV magnitude (1 PVU = 1e-6 K m^2 / (kg s))
+    pv_3d = np.abs(
+        -GRAVITY * (du_dp * dtheta_dy_3d - dv_dp * dtheta_dx_3d + abs_vort_3d * dtheta_dp) * 1e6
+    )
+
+    # Search top-down (e.g. 100 hPa -> 500 hPa) for first drop from >= target_pvu to < target_pvu
     out_theta = np.full((H, W), np.nan, dtype=np.float32)
-    for i in range(n_lvl - 1):
-        pv0, pv1 = pv_3d[i], pv_3d[i + 1]
-        th0, th1 = theta_3d[i], theta_3d[i + 1]
-        cross = np.isnan(out_theta) & (pv0 < target_pvu) & (pv1 >= target_pvu)
+    for i in range(n_lvl - 2, -1, -1):
+        pv_hi, pv_lo = pv_3d[i + 1], pv_3d[i]
+        th_hi, th_lo = theta_3d[i + 1], theta_3d[i]
+        cross = np.isnan(out_theta) & (pv_hi >= target_pvu) & (pv_lo < target_pvu)
         if np.any(cross):
-            frac = (target_pvu - pv0[cross]) / np.maximum(1e-4, pv1[cross] - pv0[cross])
-            out_theta[cross] = th0[cross] + np.clip(frac, 0.0, 1.0) * (th1[cross] - th0[cross])
+            frac = (pv_hi[cross] - target_pvu) / np.maximum(1e-4, pv_hi[cross] - pv_lo[cross])
+            out_theta[cross] = th_hi[cross] + np.clip(frac, 0.0, 1.0) * (th_lo[cross] - th_hi[cross])
 
     # Fallback: where always >= 2 PVU use bottom θ; where always < 2 PVU use top θ
     out_theta = np.where(np.isnan(out_theta) & (pv_3d[0] >= target_pvu), theta_3d[0], out_theta)
