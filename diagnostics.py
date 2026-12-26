@@ -13,11 +13,15 @@ KAPPA = R_DRY / CP_DRY     # ~0.2857
 
 
 def smooth_2d(arr, sigma=1.1):
-    """Light Gaussian smoothing to keep spatial derivatives clean on 0.25° grids."""
+    """Light Gaussian smoothing with cyclic longitude wrap and replicated poles."""
     clean = np.nan_to_num(arr, nan=0.0).astype(np.float32)
     if sigma <= 0:
         return clean
-    return cv2.GaussianBlur(clean, (0, 0), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_WRAP)
+    pad = max(3, min(clean.shape[1] - 1, int(round(sigma * 3.0))))
+    padded = np.pad(clean, ((0, 0), (pad, pad)), mode="wrap")
+    ksize = pad * 2 + 1
+    blurred = cv2.GaussianBlur(padded, (ksize, ksize), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_REPLICATE)
+    return blurred[:, pad:-pad]
 
 
 def grid_metrics(lats_deg, lons_deg):
