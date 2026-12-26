@@ -1336,9 +1336,6 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
 
     # 🌟 Cumulative Maximum Accumulation (e.g. max_gust10)
     elif param_config.get("is_max_accum"):
-
-    # 🌟 Cumulative Maximum Accumulation (e.g. max_gust10)
-    if param_config.get("is_max_accum"):
         accum_results = {}
         running_max = None
         for s in sorted_steps:
