@@ -786,7 +786,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             ptype = _retrieve_sfc_arr(client, target_date, chosen_run, step, "ptype", f"{pref}_pt.grib2", category_mode=True)
             if tp_m is None or ptype is None:
                 return step, None, None, None
-            is_fzra = np.isin(ptype, [3, 4, 12]).astype(np.float32)
+            is_fzra = np.isin(ptype, [3, 4, 12]).astype(np.uint8)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
             return step, {"tp_in": tp_m * 39.3701, "is_fzra": is_fzra}, pack_step([]), None
 
@@ -1150,8 +1150,35 @@ def prune_old_huggingface_runs(repo_id="PhillyWeatherGuy/baroclinic-model-data",
     except Exception as e:
         print(f"  ⚠️ Could not prune old Hugging Face files: {e}")
 
+def upload_pair_to_huggingface(folder_paths, label="pair"):
+    valid_folders = [p for p in folder_paths if p and os.path.isdir(p)]
+    if not valid_folders:
+        return
 
-def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=None):
+    staging_dir = f"pair_upload_{re.sub(r'[^a-zA-Z0-9_]+', '_', label)}"
+    if os.path.exists(staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    os.makedirs(staging_dir, exist_ok=True)
+
+    try:
+        # Move files with os.replace/shutil.move so disk usage stays 1x (no duplicates!)
+        for folder in valid_folders:
+            for fname in os.listdir(folder):
+                if fname == "manifest.json":
+                    continue  # Avoid filename clash between paired params; frontend uses {model}_{param}_manifest.json
+                src = os.path.join(folder, fname)
+                if os.path.isfile(src):
+                    shutil.move(src, os.path.join(staging_dir, fname))
+            shutil.rmtree(folder, ignore_errors=True)
+
+        upload_to_huggingface(staging_dir)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        for folder in valid_folders:
+            if os.path.exists(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+
+def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=None, do_upload=True):
     MODEL_NAME = "ecmwf"
     param_config = load_parameter_config(selected_param_key)
     patterns = param_config["filename_patterns"]
@@ -1224,52 +1251,74 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
 
     derived_kind = param_config.get("derived")
 
-    # 🌟 Kuchera Snowfall Accumulation (total, 6h, 24h, 48h)
+    # 🌟 Kuchera Snowfall Accumulation (total, 6h, 24h, 48h) — low-RAM streaming
     if derived_kind == "kuchera_snow":
-        inc_by_step = {}
-        for idx, s in enumerate(sorted_steps):
-            if idx == 0:
-                inc_by_step[s] = np.zeros_like(results[s]["sf_in"], dtype=np.float32)
-            else:
-                prev_s = sorted_steps[idx - 1]
-                d_sf = np.maximum(0.0, results[s]["sf_in"] - results[prev_s]["sf_in"])
-                inc_by_step[s] = d_sf * results[s]["slr"]
         out_res = {}
-        running = np.zeros_like(inc_by_step[sorted_steps[0]], dtype=np.float32)
-        cum_by_step = {}
+        cum_window = {}
+        prev_sf = None
+        running = None
         for s in sorted_steps:
-            running = running + inc_by_step[s]
-            cum_by_step[s] = running.copy()
+            cur_sf = results[s]["sf_in"]
+            cur_slr = results[s]["slr"]
+            if prev_sf is None:
+                inc = np.zeros_like(cur_sf, dtype=np.float32)
+                running = np.zeros_like(cur_sf, dtype=np.float32)
+            else:
+                inc = np.maximum(0.0, cur_sf - prev_sf) * cur_slr
+            prev_sf = cur_sf
+            running = running + inc
+            del results[s]
+
             if interval_h:
-                cands = [st for st in sorted_steps if st <= s - interval_h]
-                base = cum_by_step[max(cands)] if cands else 0.0
-                out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+                cum_window[s] = running.copy()
+                cands = [st for st in cum_window if st <= s - interval_h]
+                if cands:
+                    anchor = max(cands)
+                    base = cum_window[anchor]
+                    out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+                    for old_st in [st for st in cum_window if st < anchor]:
+                        del cum_window[old_st]
+                else:
+                    out_res[s] = normalize_array(running, param_config)
             else:
                 out_res[s] = normalize_array(running, param_config)
+        cum_window.clear()
+        del prev_sf, running
         results = out_res
 
-    # 🌟 Freezing Rain Accumulation (total, 6h, 24h, 48h)
+    # 🌟 Freezing Rain Accumulation (total, 6h, 24h, 48h) — low-RAM streaming
     elif derived_kind == "fzra":
-        inc_by_step = {}
-        for idx, s in enumerate(sorted_steps):
-            if idx == 0:
-                inc_by_step[s] = np.zeros_like(results[s]["tp_in"], dtype=np.float32)
-            else:
-                prev_s = sorted_steps[idx - 1]
-                d_tp = np.maximum(0.0, results[s]["tp_in"] - results[prev_s]["tp_in"])
-                inc_by_step[s] = d_tp * results[s]["is_fzra"]
         out_res = {}
-        running = np.zeros_like(inc_by_step[sorted_steps[0]], dtype=np.float32)
-        cum_by_step = {}
+        cum_window = {}
+        prev_tp = None
+        running = None
         for s in sorted_steps:
-            running = running + inc_by_step[s]
-            cum_by_step[s] = running.copy()
+            cur_tp = results[s]["tp_in"]
+            cur_mask = results[s]["is_fzra"]
+            if prev_tp is None:
+                inc = np.zeros_like(cur_tp, dtype=np.float32)
+                running = np.zeros_like(cur_tp, dtype=np.float32)
+            else:
+                inc = np.maximum(0.0, cur_tp - prev_tp) * cur_mask
+            prev_tp = cur_tp
+            running = running + inc
+            del results[s]
+
             if interval_h:
-                cands = [st for st in sorted_steps if st <= s - interval_h]
-                base = cum_by_step[max(cands)] if cands else 0.0
-                out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+                cum_window[s] = running.copy()
+                cands = [st for st in cum_window if st <= s - interval_h]
+                if cands:
+                    anchor = max(cands)
+                    base = cum_window[anchor]
+                    out_res[s] = normalize_array(np.maximum(0.0, running - base), param_config)
+                    for old_st in [st for st in cum_window if st < anchor]:
+                        del cum_window[old_st]
+                else:
+                    out_res[s] = normalize_array(running, param_config)
             else:
                 out_res[s] = normalize_array(running, param_config)
+        cum_window.clear()
+        del prev_tp, running
         results = out_res
 
     # 🌟 Snow Depth Change (total, 6h, 24h, 48h)
@@ -1467,24 +1516,26 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
 
     print(f"\n🎉 [{param_config['id']}] Assets ready in {output_dist_dir}/")
 
-    t0 = time.perf_counter()
-    upload_to_huggingface(output_dist_dir)
-    phases["hf_upload"] = time.perf_counter() - t0
-    # upload_to_b2_parallel(output_dist_dir)
-
-    try:
-        shutil.rmtree(output_dist_dir)
-        print(f"  ✅ [{param_config['id']}] Cleanup complete.")
-    except Exception as e:
-        print(f"  ❌ [{param_config['id']}] Failed to delete temp directory: {e}")
+    if do_upload:
+        t0 = time.perf_counter()
+        upload_to_huggingface(output_dist_dir)
+        phases["hf_upload"] = time.perf_counter() - t0
+        try:
+            shutil.rmtree(output_dist_dir)
+            print(f"  ✅ [{param_config['id']}] Cleanup complete.")
+        except Exception as e:
+            print(f"  ❌ [{param_config['id']}] Failed to delete temp directory: {e}")
 
     _print_timing(param_config["id"], phases, time.perf_counter() - t_total)
+    return output_dist_dir
 
 
 if __name__ == "__main__":
     target_params = []
     custom_run = None
     custom_date = None
+    run_prune = True
+    explicit_prune_flag = False
 
     args = sys.argv[1:]
     i = 0
@@ -1495,6 +1546,14 @@ if __name__ == "__main__":
         elif args[i] == "--date" and i + 1 < len(args):
             custom_date = args[i + 1]
             i += 2
+        elif args[i] == "--prune":
+            run_prune = True
+            explicit_prune_flag = True
+            i += 1
+        elif args[i] == "--no-prune":
+            run_prune = False
+            explicit_prune_flag = True
+            i += 1
         else:
             target_params.append(args[i])
             i += 1
@@ -1530,19 +1589,30 @@ if __name__ == "__main__":
 
         print(f"\n📦 [Batch {batch_num}/{total_batches}] Running {len(batch)} parameter(s) concurrently: {batch}")
 
+        pair_folders = []
         with concurrent.futures.ProcessPoolExecutor(max_workers=len(batch)) as executor:
-            futures = {executor.submit(run_master_pipeline, param, custom_run, custom_date): param for param in batch}
+            futures = {executor.submit(run_master_pipeline, param, custom_run, custom_date, False): param for param in batch}
             for future in concurrent.futures.as_completed(futures):
                 param = futures[future]
                 try:
-                    future.result()
+                    out_dir = future.result()
+                    if out_dir:
+                        pair_folders.append(out_dir)
                     print(f"✅ Finished parameter: {param}")
                 except Exception as e:
                     print(f"❌ Error processing parameter '{param}': {e}")
 
+        if pair_folders:
+            t_up = time.perf_counter()
+            upload_pair_to_huggingface(pair_folders, label="_".join(batch))
+            print(f"⏱️ Paired upload {batch} took {time.perf_counter() - t_up:.1f}s", flush=True)
+
         print(f"⏱️ Batch {batch_num}/{total_batches} took {time.perf_counter() - t_batch:.1f}s", flush=True)
 
     print("\n🎉 ALL PARAMETERS COMPLETED SUCCESSFULLY!")
-    t_p = time.perf_counter()
-    prune_old_huggingface_runs(days_to_keep=3)
-    print(f"⏱️ prune {time.perf_counter() - t_p:.1f}s | pipeline total {time.perf_counter() - t_run:.1f}s", flush=True)
+    if run_prune:
+        t_p = time.perf_counter()
+        prune_old_huggingface_runs(days_to_keep=3)
+        print(f"⏱️ prune {time.perf_counter() - t_p:.1f}s | pipeline total {time.perf_counter() - t_run:.1f}s", flush=True)
+    else:
+        print(f"⏱️ prune skipped (--no-prune) | pipeline total {time.perf_counter() - t_run:.1f}s", flush=True)
