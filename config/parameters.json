@@ -2278,9 +2278,9 @@
       "type": "fc",
       "unit": "°C/hr",
       "scaling": { "mode": "linear", "min_val": -15.0, "max_val": 15.0 },
-      "contours_settings": { "blur_kernel": [5, 5], "blur_sigma": 1.2, "coarsen_stride": 2 },
+      "contours_settings": { "blur_kernel": [3, 3], "blur_sigma": 0.6, "coarsen_stride": 1 },
       "contours": [
-        { "id": "fronto_1000", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 3.0, "interval": 2.0, "dynamic": true, "unit": "K/100km/3hr" }
+        { "id": "fronto_1000", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 1.0, "interval": 1.0, "dynamic": true, "unit": "K/100km/3hr" }
       ],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2301,9 +2301,9 @@
       "type": "fc",
       "unit": "°C/hr",
       "scaling": { "mode": "linear", "min_val": -15.0, "max_val": 15.0 },
-      "contours_settings": { "blur_kernel": [5, 5], "blur_sigma": 1.2, "coarsen_stride": 2 },
+      "contours_settings": { "blur_kernel": [3, 3], "blur_sigma": 0.6, "coarsen_stride": 1 },
       "contours": [
-        { "id": "fronto_925", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 3.0, "interval": 2.0, "dynamic": true, "unit": "K/100km/3hr" }
+        { "id": "fronto_925", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 1.0, "interval": 1.0, "dynamic": true, "unit": "K/100km/3hr" }
       ],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2324,9 +2324,9 @@
       "type": "fc",
       "unit": "°C/hr",
       "scaling": { "mode": "linear", "min_val": -15.0, "max_val": 15.0 },
-      "contours_settings": { "blur_kernel": [5, 5], "blur_sigma": 1.2, "coarsen_stride": 2 },
+      "contours_settings": { "blur_kernel": [3, 3], "blur_sigma": 0.6, "coarsen_stride": 1 },
       "contours": [
-        { "id": "fronto_850", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 3.0, "interval": 2.0, "dynamic": true, "unit": "K/100km/3hr" }
+        { "id": "fronto_850", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 1.0, "interval": 1.0, "dynamic": true, "unit": "K/100km/3hr" }
       ],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",
@@ -2347,9 +2347,9 @@
       "type": "fc",
       "unit": "°C/hr",
       "scaling": { "mode": "linear", "min_val": -15.0, "max_val": 15.0 },
-      "contours_settings": { "blur_kernel": [5, 5], "blur_sigma": 1.2, "coarsen_stride": 2 },
+      "contours_settings": { "blur_kernel": [3, 3], "blur_sigma": 0.6, "coarsen_stride": 1 },
       "contours": [
-        { "id": "fronto_700", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 3.0, "interval": 2.0, "dynamic": true, "unit": "K/100km/3hr" }
+        { "id": "fronto_700", "name": "Frontogenesis", "color": "#ff00ff", "width": 1.8, "opacity": 0.9, "start": 1.0, "interval": 1.0, "dynamic": true, "unit": "K/100km/3hr" }
       ],
       "filename_patterns": {
         "grib": "{model}_{param}_{step:03d}.grib2",

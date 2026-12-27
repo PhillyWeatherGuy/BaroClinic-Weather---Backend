@@ -58,9 +58,9 @@ def compute_temp_advection_and_frontogenesis(t_k, u_ms, v_ms, lats, lons):
       fronto:    2D Petterssen frontogenesis in K / 100km / 3hr
     """
     dx, dy, _ = grid_metrics(lats, lons)
-    t_s = smooth_2d(t_k, sigma=1.1)
-    u_s = smooth_2d(u_ms, sigma=1.1)
-    v_s = smooth_2d(v_ms, sigma=1.1)
+    t_s = smooth_2d(t_k, sigma=0.6)
+    u_s = smooth_2d(u_ms, sigma=0.6)
+    v_s = smooth_2d(v_ms, sigma=0.6)
 
     dT_dx = d_dx(t_s, dx)
     dT_dy = d_dy(t_s, dy)
