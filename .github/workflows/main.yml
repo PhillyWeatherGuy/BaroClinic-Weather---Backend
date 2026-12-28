@@ -3,6 +3,9 @@ name: Generate Weather Maps
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('ECMWF {0} {1}z', inputs.date, inputs.run) || 'ECMWF build' }}
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       date:
