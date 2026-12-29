@@ -40,10 +40,10 @@ jobs:
             params: "pva w250 w300 w500 w700 w850 w925 w100 w50 w10_mb w100_anom w50_anom t10 omega850 ivt vo850 kuchera vo700 omega700 omega500 omega850_700 omega700_500"
           - name: batch-4-rh-moisture-fzra
             prune_flag: --no-prune
-            params: "kuchera_6h rh1000 kuchera_24h rh975 fzra rh950 fzra_6h rh925 mt_1000_700 rh900 mt_850_700 rh850 mt_850_500 rh800 mt_700_500 rh700 tp_5d_anom rh600 tp_7d_anom rh500 tp_10d_anom rh400"
+            params: "kuchera_6h rh1000 kuchera_24h fzra fzra_6h rh925 mt_1000_700 mt_850_700 rh850 mt_850_500 mt_700_500 rh700 tp_5d_anom rh600 tp_7d_anom rh500 tp_10d_anom rh400"
           - name: batch-5-dynamics-winter
             prune_flag: --no-prune
-            params: "kuchera_48h rh300 fzra_24h rh250 fzra_48h sdepth tadv_1000 sdepth_6h tadv_925 sdepth_24h tadv_850 sdepth_48h tadv_700 lr700_500_anom qdiv_700_500 qvec_850 qdiv_850_500 qvec_700 qdiv_500_300 qvec_500 sepv_700_500 sepv_850_700"
+            params: "kuchera_48h rh300 fzra_24h rh250 fzra_48h sdepth tadv_1000 sdepth_6h tadv_925 sdepth_24h tadv_850 sdepth_48h tadv_700 lr700_500_anom qdiv_700_500 qvec_850 qdiv_850_500 qvec_700 qdiv_500_300 qvec_500 sepv_700_500 sepv_850_700 rh200 rh150 rh100 rh50 rh10"
 
     name: ECMWF ${{ matrix.name }}
 

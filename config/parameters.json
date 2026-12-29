@@ -1473,44 +1473,6 @@
         "latest_manifest": "{model}_{param}_manifest.json"
       }
     },
-    "rh975": {
-      "id": "rh975",
-      "name": "975mb Relative Humidity",
-      "grib_param": "r",
-      "levtype": "pl",
-      "levelist": 975,
-      "type": "fc",
-      "unit": "%",
-      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
-      "contours": [],
-      "filename_patterns": {
-        "grib": "{model}_{param}_{step:03d}.grib2",
-        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
-        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
-        "latest_contours": "{model}_{param}_contours.json",
-        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
-        "latest_manifest": "{model}_{param}_manifest.json"
-      }
-    },
-    "rh950": {
-      "id": "rh950",
-      "name": "950mb Relative Humidity",
-      "grib_param": "r",
-      "levtype": "pl",
-      "levelist": 950,
-      "type": "fc",
-      "unit": "%",
-      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
-      "contours": [],
-      "filename_patterns": {
-        "grib": "{model}_{param}_{step:03d}.grib2",
-        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
-        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
-        "latest_contours": "{model}_{param}_contours.json",
-        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
-        "latest_manifest": "{model}_{param}_manifest.json"
-      }
-    },
     "rh925": {
       "id": "rh925",
       "name": "925mb Relative Humidity",
@@ -1530,50 +1492,12 @@
         "latest_manifest": "{model}_{param}_manifest.json"
       }
     },
-    "rh900": {
-      "id": "rh900",
-      "name": "900mb Relative Humidity",
-      "grib_param": "r",
-      "levtype": "pl",
-      "levelist": 900,
-      "type": "fc",
-      "unit": "%",
-      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
-      "contours": [],
-      "filename_patterns": {
-        "grib": "{model}_{param}_{step:03d}.grib2",
-        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
-        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
-        "latest_contours": "{model}_{param}_contours.json",
-        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
-        "latest_manifest": "{model}_{param}_manifest.json"
-      }
-    },
     "rh850": {
       "id": "rh850",
       "name": "850mb Relative Humidity",
       "grib_param": "r",
       "levtype": "pl",
       "levelist": 850,
-      "type": "fc",
-      "unit": "%",
-      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
-      "contours": [],
-      "filename_patterns": {
-        "grib": "{model}_{param}_{step:03d}.grib2",
-        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
-        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
-        "latest_contours": "{model}_{param}_contours.json",
-        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
-        "latest_manifest": "{model}_{param}_manifest.json"
-      }
-    },
-    "rh800": {
-      "id": "rh800",
-      "name": "800mb Relative Humidity",
-      "grib_param": "r",
-      "levtype": "pl",
-      "levelist": 800,
       "type": "fc",
       "unit": "%",
       "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
@@ -1688,6 +1612,101 @@
       "grib_param": "r",
       "levtype": "pl",
       "levelist": 250,
+      "type": "fc",
+      "unit": "%",
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
+      "contours": [],
+      "filename_patterns": {
+        "grib": "{model}_{param}_{step:03d}.grib2",
+        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
+        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
+        "latest_contours": "{model}_{param}_contours.json",
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
+      }
+    },
+    "rh200": {
+      "id": "rh200",
+      "name": "200mb Relative Humidity",
+      "grib_param": "r",
+      "levtype": "pl",
+      "levelist": 200,
+      "type": "fc",
+      "unit": "%",
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
+      "contours": [],
+      "filename_patterns": {
+        "grib": "{model}_{param}_{step:03d}.grib2",
+        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
+        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
+        "latest_contours": "{model}_{param}_contours.json",
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
+      }
+    },
+    "rh150": {
+      "id": "rh150",
+      "name": "150mb Relative Humidity",
+      "grib_param": "r",
+      "levtype": "pl",
+      "levelist": 150,
+      "type": "fc",
+      "unit": "%",
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
+      "contours": [],
+      "filename_patterns": {
+        "grib": "{model}_{param}_{step:03d}.grib2",
+        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
+        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
+        "latest_contours": "{model}_{param}_contours.json",
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
+      }
+    },
+    "rh100": {
+      "id": "rh100",
+      "name": "100mb Relative Humidity",
+      "grib_param": "r",
+      "levtype": "pl",
+      "levelist": 100,
+      "type": "fc",
+      "unit": "%",
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
+      "contours": [],
+      "filename_patterns": {
+        "grib": "{model}_{param}_{step:03d}.grib2",
+        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
+        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
+        "latest_contours": "{model}_{param}_contours.json",
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
+      }
+    },
+    "rh50": {
+      "id": "rh50",
+      "name": "50mb Relative Humidity",
+      "grib_param": "r",
+      "levtype": "pl",
+      "levelist": 50,
+      "type": "fc",
+      "unit": "%",
+      "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
+      "contours": [],
+      "filename_patterns": {
+        "grib": "{model}_{param}_{step:03d}.grib2",
+        "volume": "{model}_{param}_{date}_{run}z_volume_{chunk_idx}.bin",
+        "run_contours": "{model}_{param}_{date}_{run}z_contours.json",
+        "latest_contours": "{model}_{param}_contours.json",
+        "run_manifest": "{model}_{param}_{date}_{run}z_manifest.json",
+        "latest_manifest": "{model}_{param}_manifest.json"
+      }
+    },
+    "rh10": {
+      "id": "rh10",
+      "name": "10mb Relative Humidity",
+      "grib_param": "r",
+      "levtype": "pl",
+      "levelist": 10,
       "type": "fc",
       "unit": "%",
       "scaling": { "mode": "linear", "min_val": 0.0, "max_val": 100.0 },
