@@ -397,13 +397,17 @@ def normalize_array(raw_arr, param_config):
         # Standard Linear Scaling (Temperature, Wind, Pressure, Anomaly, etc.)
         min_v = scaling.get("min_val", param_config.get("min_val", 0.0))
         max_v = scaling.get("max_val", param_config.get("max_val", 255.0))
+        multiplier = scaling.get("unit_multiplier", 1.0)
 
-        arr = np.nan_to_num(raw_arr, copy=False, nan=min_v)
+        arr = np.array(raw_arr, dtype=np.float32, copy=True)
+        if multiplier != 1.0:
+            arr *= multiplier
+        np.nan_to_num(arr, copy=False, nan=min_v)
         np.clip(arr, min_v, max_v, out=arr)
         arr -= min_v
         arr /= (max_v - min_v)
         arr *= 255.0
-        return arr.astype(np.uint8)
+        return np.clip(np.rint(arr), 0, 255).astype(np.uint8)
 
 
 def _load_clim_month_npz(clim_key, month):
