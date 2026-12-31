@@ -27,15 +27,41 @@ os.environ["GDAL_NUM_THREADS"] = "ALL_CPUS"
 os.environ.setdefault("TQDM_DISABLE", "1")   # silence download progress bars (best effort)
 sys.stdout.reconfigure(line_buffering=True)  # so log timestamps match reality
 
-# ECMWF open data (0p25 IFS): 3-hourly to 144h, then 6-hourly to 360h.
-# Requesting anything else (e.g. 147, 153, ...) just returns a 404.
+# ECMWF open data (0p25 IFS):
+# 00z/12z: 3-hourly to 144h, then 6-hourly to 360h.
+# 06z/18z: 3-hourly to 144h only.
 FORECAST_STEPS = list(range(0, 145, 3)) + list(range(150, 361, 6))
+FORECAST_STEPS_06_18 = list(range(0, 145, 3))
+
+# Wait up to 10 minutes per missing forecast hour while a run is still disseminating.
+STEP_WAIT_TIMEOUT_SEC = int(os.environ.get("STEP_WAIT_TIMEOUT_SEC", "600"))
+STEP_POLL_INTERVAL_SEC = int(os.environ.get("STEP_POLL_INTERVAL_SEC", "15"))
 
 MAX_TEXTURE_SIZE = 4096
 
 # Downloads are latency-bound (~0.4-1.0s each), so more threads than cores helps.
 # Override without a code change via the MAX_WORKERS env var if Azure ever throttles.
 MAX_CONCURRENT_WORKERS = int(os.environ.get("MAX_WORKERS", "12"))
+
+
+def get_forecast_steps(run_hour):
+    if str(run_hour).zfill(2) in ("06", "18"):
+        return list(FORECAST_STEPS_06_18)
+    return list(FORECAST_STEPS)
+
+
+def _is_step_unavailable_error(exc):
+    """Returns True when the forecast-hour file is not published yet (HTTP 404)."""
+    resp = getattr(exc, "response", None)
+    if getattr(resp, "status_code", None) == 404:
+        return True
+    msg = str(exc).lower()
+    return (
+        "404" in msg
+        or "not found" in msg
+        or "blobnotfound" in msg
+        or "does not exist" in msg
+    )
 
 # Volume gzip: level 6 is far faster than 9 for nearly the same size; chunks are
 # compressed in parallel (zlib releases the GIL).
@@ -706,7 +732,7 @@ def _retrieve_sfc_arr(client, target_date, chosen_run, step, param_name, tmp_pat
     return None
 
 
-def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name):
+def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name, quiet_404=False):
     pid = param_config["id"]
     kind = param_config["derived"]
     levels = param_config.get("levelist", [])
@@ -722,7 +748,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             frame_arr = normalize_array(adv, param_config)
             c_levels = extract_contour_levels(fronto, param_config.get("contours", []), param_config.get("contours_settings"))
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, frame_arr, pack_step(c_levels), None
+            return step, frame_arr, pack_step(c_levels), None, "ok"
 
         elif kind == "q_vector":
             lvl = int(levels[0] if isinstance(levels, list) else levels)
@@ -730,7 +756,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             z_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "z", [lvl], f"{pref}_z.grib2")
             q_mag, _ = diag.compute_q_vector(t_d[lvl], z_d[lvl], lvl, lats, lons)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, normalize_array(q_mag, param_config), pack_step([]), None
+            return step, normalize_array(q_mag, param_config), pack_step([]), None, "ok"
 
         elif kind == "q_div_layer":
             t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", levels, f"{pref}_t.grib2")
@@ -738,7 +764,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             divs = [diag.compute_q_vector(t_d[int(l)], z_d[int(l)], int(l), lats, lons)[1] for l in levels]
             mean_div = np.mean(np.stack(divs, axis=0), axis=0)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, normalize_array(mean_div, param_config), pack_step([]), None
+            return step, normalize_array(mean_div, param_config), pack_step([]), None, "ok"
 
         elif kind in ("ivt", "moisture_transport"):
             q_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "q", levels, f"{pref}_q.grib2")
@@ -746,7 +772,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", levels, f"{pref}_v.grib2")
             val = diag.compute_ivt_or_layer_transport(q_d, u_d, v_d, levels, as_mean_gkg_ms=False)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, normalize_array(val, param_config), pack_step([]), None
+            return step, normalize_array(val, param_config), pack_step([]), None, "ok"
 
         elif kind == "sepv_layer":
             p_bot, p_top = max(levels), min(levels)
@@ -755,7 +781,7 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", [p_bot, p_top], f"{pref}_v.grib2")
             sepv = diag.compute_layer_sepv(t_d[p_bot], u_d[p_bot], v_d[p_bot], p_bot, t_d[p_top], u_d[p_top], v_d[p_top], p_top, lats, lons)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, normalize_array(sepv, param_config), pack_step([]), None
+            return step, normalize_array(sepv, param_config), pack_step([]), None, "ok"
 
         elif kind == "theta_2pvu":
             t_d, lats, lons = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", levels, f"{pref}_t.grib2")
@@ -763,42 +789,46 @@ def fetch_and_process_derived_step(client, target_date, chosen_run, step, param_
             v_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "v", levels, f"{pref}_v.grib2")
             th = diag.compute_2pvu_theta(t_d, u_d, v_d, levels, lats, lons, target_pvu=2.0)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, normalize_array(th, param_config), pack_step([]), None
+            return step, normalize_array(th, param_config), pack_step([]), None, "ok"
 
         elif kind == "kuchera_snow":
             sf_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "sf", f"{pref}_sf.grib2")
             t_d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, "t", [1000, 925, 850, 700, 600, 500], f"{pref}_t.grib2")
             if sf_m is None or not t_d:
-                return step, None, None, None
+                return step, None, None, None, "error"
             slr = diag.compute_kuchera_slr(t_d)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, {"sf_in": sf_m * 39.3701, "slr": slr}, pack_step([]), None
+            return step, {"sf_in": sf_m * 39.3701, "slr": slr}, pack_step([]), None, "ok"
 
         elif kind == "snow_depth":
             sd_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "sd", f"{pref}_sd.grib2")
             rsn = _retrieve_sfc_arr(client, target_date, chosen_run, step, "rsn", f"{pref}_rsn.grib2")
             if sd_m is None:
-                return step, None, None, None
+                return step, None, None, None, "error"
             if rsn is None:
                 rsn = np.full_like(sd_m, 150.0)
             depth_in = diag.compute_snow_depth_inches(sd_m, rsn)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, depth_in, pack_step([]), None
+            return step, depth_in, pack_step([]), None, "ok"
 
         elif kind == "fzra":
             tp_m = _retrieve_sfc_arr(client, target_date, chosen_run, step, "tp", f"{pref}_tp.grib2")
             ptype = _retrieve_sfc_arr(client, target_date, chosen_run, step, "ptype", f"{pref}_pt.grib2", category_mode=True)
             if tp_m is None or ptype is None:
-                return step, None, None, None
+                return step, None, None, None, "error"
             is_fzra = np.isin(ptype, [3, 4, 12]).astype(np.uint8)
             print(f"  ⚡ [{pid}] Processed F{step:03d}")
-            return step, {"tp_in": tp_m * 39.3701, "is_fzra": is_fzra}, pack_step([]), None
+            return step, {"tp_in": tp_m * 39.3701, "is_fzra": is_fzra}, pack_step([]), None, "ok"
 
     except Exception as e:
+        if _is_step_unavailable_error(e):
+            if not quiet_404:
+                print(f"  ⏳ [{pid}] F{step:03d} not available yet")
+            return step, None, None, None, "not_available"
         print(f"  ❌ [{pid}] Derived error F{step:03d}: {e}")
-    return step, None, None, None
+    return step, None, None, None, "error"
 
-def fetch_and_process_step(client, target_date, chosen_run, step, param_config, model_name):
+def fetch_and_process_step(client, target_date, chosen_run, step, param_config, model_name, quiet_404=False):
     patterns = param_config["filename_patterns"]
     grib_file = patterns["grib"].format(model=model_name, param=param_config["id"], step=step)
 
@@ -817,7 +847,7 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
         retrieve_kwargs["levelist"] = param_config["levelist"]
 
     if param_config.get("derived"):
-        return fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name)
+        return fetch_and_process_derived_step(client, target_date, chosen_run, step, param_config, model_name, quiet_404=quiet_404)
 
     pid = param_config.get("id", "")
 
@@ -845,10 +875,14 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
             app_k = compute_apparent_temperature_k(t_k, d_k, u_ms, v_ms)
             frame_arr = normalize_array(app_k, param_config)
             packed = pack_step([])
-            return step, frame_arr, packed, None
+            return step, frame_arr, packed, None, "ok"
         except Exception as e:
+            if _is_step_unavailable_error(e):
+                if not quiet_404:
+                    print(f"  ⏳ [{pid}] F{step:03d} not available yet")
+                return step, None, None, None, "not_available"
             print(f"  ❌ [{pid}] Error calculating feels_like F{step:03d}: {e}")
-            return step, None, None, None
+            return step, None, None, None, "error"
         finally:
             for gf in (grib_t, grib_w):
                 if os.path.exists(gf):
@@ -932,6 +966,8 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
                                 )
                             contour_levels.extend(levels)
                     except Exception as e:
+                        if _is_step_unavailable_error(e):
+                            raise
                         print(f"  ❌ [{param_config['id']}] Contour error ({c_id}) F{step:03d}: {e}")
                     finally:
                         if os.path.exists(c_grib_file):
@@ -943,13 +979,17 @@ def fetch_and_process_step(client, target_date, chosen_run, step, param_config, 
             packed = pack_step(contour_levels)
 
             print(f"  ⚡ [{param_config['id']}] Processed F{step:03d}")
-            return step, frame_arr, packed, ptype_arr
+            return step, frame_arr, packed, ptype_arr, "ok"
     except Exception as e:
-        print(f"  ❌ [{param_config['id']}] Error processing F{step:03d}: {e}")
         if os.path.exists(grib_file):
             try: os.remove(grib_file)
             except Exception: pass
-    return step, None, None, None
+        if _is_step_unavailable_error(e):
+            if not quiet_404:
+                print(f"  ⏳ [{param_config['id']}] F{step:03d} not available yet")
+            return step, None, None, None, "not_available"
+        print(f"  ❌ [{param_config['id']}] Error processing F{step:03d}: {e}")
+    return step, None, None, None, "error"
 
 
 @timed("stack")
@@ -1213,7 +1253,8 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
 
     init_time_iso = f"{target_date[:4]}-{target_date[4:6]}-{target_date[6:]}T{CHOSEN_RUN}:00:00Z"
 
-    print(f"🌍 [{param_config['id']}] Model: {MODEL_NAME} | Param: {param_config['name']} | Run: {CHOSEN_RUN}z on {target_date}")
+    forecast_steps = get_forecast_steps(CHOSEN_RUN)
+    print(f"🌍 [{param_config['id']}] Model: {MODEL_NAME} | Param: {param_config['name']} | Run: {CHOSEN_RUN}z on {target_date} ({len(forecast_steps)} steps, max F{forecast_steps[-1]:03d})")
 
     for f in glob.glob(f"{MODEL_NAME}_{param_config['id']}_*.grib2"):
         try: os.remove(f)
@@ -1227,24 +1268,101 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
     contour_steps = {}
     ptype_results = {}
 
+    def _record_step(step, arr, packed, ptype_arr):
+        results[step] = arr
+        if packed and packed["props"]:
+            contour_steps[step] = packed
+        if ptype_arr is not None:
+            ptype_results[step] = ptype_arr
+
+    next_idx = 0
+    retry_queue = []
+    last_404_at = {}
+    in_flight = {}
+    concurrency = MAX_CONCURRENT_WORKERS
+    timed_out = False
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_WORKERS) as executor:
-        future_to_step = {
-            executor.submit(fetch_and_process_step, client, target_date, CHOSEN_RUN, step, param_config, MODEL_NAME): step
-            for step in FORECAST_STEPS
-        }
-        for future in concurrent.futures.as_completed(future_to_step):
-            step, arr, packed, ptype_arr = future.result()
-            if arr is not None:
-                results[step] = arr
-                if packed and packed["props"]:
-                    contour_steps[step] = packed
-                if ptype_arr is not None:
-                    ptype_results[step] = ptype_arr
+        while not timed_out and (next_idx < len(forecast_steps) or in_flight or retry_queue):
+            # When we hit an unavailable forecast hour, finish active downloads and then
+            # wait in order for the next forecast hour (up to STEP_WAIT_TIMEOUT_SEC).
+            if retry_queue and not in_flight:
+                retry_queue.sort()
+                step = retry_queue.pop(0)
+                wait_start = time.monotonic()
+                attempt = 0
+
+                since_last = time.monotonic() - last_404_at.get(step, 0.0)
+                if since_last < STEP_POLL_INTERVAL_SEC:
+                    time.sleep(STEP_POLL_INTERVAL_SEC - since_last)
+
+                while True:
+                    attempt += 1
+                    _, arr, packed, ptype_arr, status = fetch_and_process_step(
+                        client, target_date, CHOSEN_RUN, step, param_config, MODEL_NAME, quiet_404=True
+                    )
+                    if status == "ok" and arr is not None:
+                        _record_step(step, arr, packed, ptype_arr)
+                        if attempt == 1:
+                            concurrency = min(MAX_CONCURRENT_WORKERS, concurrency * 2)
+                        else:
+                            waited = time.monotonic() - wait_start
+                            print(f"  ✅ [{param_config['id']}] F{step:03d} became available after {waited:.0f}s", flush=True)
+                            concurrency = 1
+                        break
+                    elif status == "not_available":
+                        elapsed = time.monotonic() - wait_start
+                        remaining = STEP_WAIT_TIMEOUT_SEC - elapsed
+                        if remaining <= 0:
+                            print(
+                                f"  ⏰ [{param_config['id']}] Timed out after {STEP_WAIT_TIMEOUT_SEC}s waiting for F{step:03d}; "
+                                f"stopping remaining hours ({len(results)}/{len(forecast_steps)} collected).",
+                                flush=True,
+                            )
+                            timed_out = True
+                            break
+                        if attempt == 1 or attempt % 4 == 0:
+                            print(
+                                f"  ⏳ [{param_config['id']}] Waiting for F{step:03d} "
+                                f"({elapsed:.0f}s / {STEP_WAIT_TIMEOUT_SEC}s)...",
+                                flush=True,
+                            )
+                        time.sleep(min(STEP_POLL_INTERVAL_SEC, remaining))
+                    else:
+                        break
+                continue
+
+            while not retry_queue and next_idx < len(forecast_steps) and len(in_flight) < concurrency:
+                step = forecast_steps[next_idx]
+                next_idx += 1
+                fut = executor.submit(
+                    fetch_and_process_step, client, target_date, CHOSEN_RUN, step, param_config, MODEL_NAME, quiet_404=True
+                )
+                in_flight[fut] = step
+
+            if not in_flight:
+                continue
+
+            done, _ = concurrent.futures.wait(
+                in_flight.keys(), return_when=concurrent.futures.FIRST_COMPLETED
+            )
+            for fut in done:
+                step = in_flight.pop(fut)
+                _, arr, packed, ptype_arr, status = fut.result()
+                if status == "ok" and arr is not None:
+                    _record_step(step, arr, packed, ptype_arr)
+                elif status == "not_available":
+                    retry_queue.append(step)
+                    last_404_at[step] = time.monotonic()
+                    concurrency = 1
 
     phases["fetch_phase"] = time.perf_counter() - t0
-    print(f"[{param_config['id']}] steps ok: {len(results)}/{len(FORECAST_STEPS)}", flush=True)
+    print(f"[{param_config['id']}] steps ok: {len(results)}/{len(forecast_steps)}", flush=True)
 
     sorted_steps = sorted(results.keys())
+    if not sorted_steps:
+        print(f"❌ [{param_config['id']}] No frames processed. Exiting pipeline.")
+        return None
 
     # 🌟 Interval Accumulation Differencing (e.g. 6h / 24h Snowfall or Precipitation)
     interval_h = param_config.get("interval_hours")
