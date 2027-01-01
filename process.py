@@ -1118,24 +1118,32 @@ def upload_to_huggingface(folder_path, repo_id="PhillyWeatherGuy/baroclinic-mode
         print("⚠️ HF_TOKEN not set in environment. Skipping Hugging Face upload.")
         return
 
-    print(f"\n🤗 Uploading {folder_path} assets to Hugging Face ({repo_id})...")
+    all_files = [
+        fname for fname in os.listdir(folder_path)
+        if os.path.isfile(os.path.join(folder_path, fname))
+    ]
+    if not all_files:
+        return
+
+    # Upload binaries first, then JSON manifests/pointers so pointers never go live early
+    asset_tuples = [(os.path.join(folder_path, f), f) for f in all_files if not f.endswith(".json")]
+    json_tuples = [(os.path.join(folder_path, f), f) for f in all_files if f.endswith(".json")]
+
+    print(f"\n🤗 Uploading {folder_path} ({len(all_files)} files) to Hugging Face Bucket ({repo_id})...")
     try:
-        from huggingface_hub import HfApi
-        api = HfApi(token=hf_token)
-        api.upload_folder(
-            folder_path=folder_path,
-            repo_id=repo_id,
-            repo_type="dataset",
-            commit_message=f"Upload model grids: {folder_path}"
-        )
-        print(f"  ✅ Uploaded to Hugging Face: {folder_path}")
+        from huggingface_hub import batch_bucket_files
+        if asset_tuples:
+            batch_bucket_files(bucket_id=repo_id, add=asset_tuples, token=hf_token)
+        if json_tuples:
+            batch_bucket_files(bucket_id=repo_id, add=json_tuples, token=hf_token)
+        print(f"  ✅ Uploaded to Hugging Face Bucket: {folder_path}")
     except Exception as e:
-        print(f"  ❌ Failed to upload to Hugging Face: {e}")
+        print(f"  ❌ Failed to upload to Hugging Face Bucket: {e}")
 
 
 def prune_old_huggingface_runs(repo_id="PhillyWeatherGuy/baroclinic-model-data", days_to_keep=3):
     """
-    🌟 Automatically prunes dated files older than `days_to_keep` days from Hugging Face.
+    🌟 Automatically prunes dated files older than `days_to_keep` days from Hugging Face Bucket.
     Leaves un-dated master pointers (manifest.json, latest contours) completely intact.
     """
     hf_token = os.environ.get("HF_TOKEN")
@@ -1145,12 +1153,15 @@ def prune_old_huggingface_runs(repo_id="PhillyWeatherGuy/baroclinic-model-data",
     cutoff_date = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_to_keep)
     cutoff_int = int(cutoff_date.strftime("%Y%m%d"))
 
-    print(f"\n🧹 Checking for Hugging Face runs older than {cutoff_date.strftime('%Y-%m-%d')} (>{days_to_keep} days)...")
+    print(f"\n🧹 Checking for Hugging Face Bucket runs older than {cutoff_date.strftime('%Y-%m-%d')} (>{days_to_keep} days)...")
 
     try:
-        from huggingface_hub import HfApi, CommitOperationDelete
-        api = HfApi(token=hf_token)
-        all_files = api.list_repo_files(repo_id=repo_id, repo_type="dataset")
+        from huggingface_hub import list_bucket_tree, delete_bucket_files
+        all_files = [
+            item.path
+            for item in list_bucket_tree(bucket_id=repo_id, token=hf_token)
+            if getattr(item, "type", "file") == "file"
+        ]
         files_to_delete = []
 
         for fname in all_files:
@@ -1163,36 +1174,14 @@ def prune_old_huggingface_runs(repo_id="PhillyWeatherGuy/baroclinic-model-data",
 
         if files_to_delete:
             print(f"  🗑️ Deleting {len(files_to_delete)} expired files older than {days_to_keep} days...")
-            batch_size = 200
-            for i in range(0, len(files_to_delete), batch_size):
-                batch = files_to_delete[i:i + batch_size]
-                operations = [CommitOperationDelete(path_in_repo=f) for f in batch]
-                api.create_commit(
-                    repo_id=repo_id,
-                    repo_type="dataset",
-                    operations=operations,
-                    commit_message=f"Prune runs older than {days_to_keep} days ({i + len(batch)}/{len(files_to_delete)})"
-                )
+            delete_bucket_files(bucket_id=repo_id, delete=files_to_delete, token=hf_token)
             print("  ✅ Pruning complete!")
         else:
             print("  ✨ No expired files found.")
 
-        # 🌟 Automated Weekly Maintenance: Every Sunday on the 00Z run, squash Git history to 1 commit
-        now_utc = datetime.datetime.now(datetime.timezone.utc)
-        if now_utc.weekday() == 6 and now_utc.hour < 6:
-            try:
-                print("\n🧼 Sunday Maintenance: Automatically squashing Git history to 1 commit...")
-                api.super_squash_history(
-                    repo_id=repo_id,
-                    repo_type="dataset",
-                    commit_message="Automated weekly history reset"
-                )
-                print("  🎉 Git history squashed! Old blobs purged.")
-            except Exception as e:
-                print(f"  ⚠️ Weekly squash skipped: {e}")
-
     except Exception as e:
-        print(f"  ⚠️ Could not prune old Hugging Face files: {e}")
+        print(f"  ⚠️ Could not prune old Hugging Face Bucket files: {e}")
+
 
 def upload_pair_to_huggingface(folder_paths, label="pair"):
     valid_folders = [p for p in folder_paths if p and os.path.isdir(p)]
