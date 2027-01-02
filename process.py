@@ -1638,12 +1638,153 @@ def run_master_pipeline(selected_param_key="2t", custom_run=None, custom_date=No
     return output_dist_dir
 
 
+def _fetch_ecmwf_cube_step(client, target_date, chosen_run, step, cube_coord, quiet_404=False):
+    from cube_packer import CUBE_LEVELS, OMEGA_LEVELS
+    pref = f"ecmwf_cube_f{int(step):03d}"
+    pl_specs = [
+        ("t", CUBE_LEVELS, 1.0),
+        ("r", CUBE_LEVELS, 1.0),
+        ("u", CUBE_LEVELS, 1.0),
+        ("v", CUBE_LEVELS, 1.0),
+        ("gh", CUBE_LEVELS, 1.0),
+        ("w", OMEGA_LEVELS, 1.0),
+    ]
+    sfc_specs = [
+        ("sp", "sp", 1.0),
+        ("z", "orog", 1.0 / 9.80665),
+        ("2t", "t2m", 1.0),
+        ("2d", "2d", 1.0),
+        ("10u", "10u", 1.0),
+        ("10v", "10v", 1.0),
+    ]
+    fields = {}
+    try:
+        for param_name, lvls, mult in pl_specs:
+            tmp_p = f"{pref}_{param_name}.grib2"
+            d, _, _ = _retrieve_pl_dict(client, target_date, chosen_run, step, param_name, lvls, tmp_p)
+            if d is None:
+                raise FileNotFoundError(f"404 not found: {param_name} F{step:03d}")
+            for lvl, arr in d.items():
+                fields[("pl", param_name, int(lvl))] = arr * mult if mult != 1.0 else arr
+
+        for grib_p, out_k, mult in sfc_specs:
+            tmp_s = f"{pref}_{out_k}.grib2"
+            arr = _retrieve_sfc_arr(client, target_date, chosen_run, step, grib_p, tmp_s)
+            if arr is not None:
+                fields[("sfc", out_k, None)] = arr * mult if mult != 1.0 else arr
+
+        cube_coord.stage_step(step, fields)
+        fields.clear()
+        print(f"  🧊 [ecmwf-cube] Staged F{step:03d}", flush=True)
+        return step, "ok"
+    except Exception as e:
+        fields.clear()
+        if _is_step_unavailable_error(e):
+            if not quiet_404:
+                print(f"  ⏳ [ecmwf-cube] F{step:03d} not available yet", flush=True)
+            return step, "not_available"
+        print(f"  ❌ [ecmwf-cube] Error F{step:03d}: {e}", flush=True)
+        return step, "error"
+
+
+def run_cube_pipeline(custom_run=None, custom_date=None):
+    from cube_packer import CubeCoordinator
+
+    MODEL_NAME = "ecmwf"
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    current_hour = now_utc.hour
+
+    if custom_run and custom_date:
+        CHOSEN_RUN, target_date = str(custom_run).zfill(2), str(custom_date)
+    elif current_hour >= 20:
+        CHOSEN_RUN, target_date = "12", now_utc.strftime("%Y%m%d")
+    elif current_hour >= 14:
+        CHOSEN_RUN, target_date = "06", now_utc.strftime("%Y%m%d")
+    elif current_hour >= 8:
+        CHOSEN_RUN, target_date = "00", now_utc.strftime("%Y%m%d")
+    elif current_hour >= 2:
+        CHOSEN_RUN = "18"
+        target_date = (now_utc - datetime.timedelta(days=1)).strftime("%Y%m%d")
+    else:
+        CHOSEN_RUN = "12"
+        target_date = (now_utc - datetime.timedelta(days=1)).strftime("%Y%m%d")
+
+    forecast_steps = get_forecast_steps(CHOSEN_RUN)
+    print(f"🧊 [ecmwf-cube] Run: {CHOSEN_RUN}z on {target_date} ({len(forecast_steps)} steps)", flush=True)
+
+    client = Client(source="azure", model="ifs", resol="0p25")
+    tmp_root = "/tmp/ecmwf_cube_work"
+    if os.path.exists(tmp_root):
+        shutil.rmtree(tmp_root, ignore_errors=True)
+    os.makedirs(tmp_root, exist_ok=True)
+
+    cube_coord = CubeCoordinator(
+        model_name=MODEL_NAME,
+        target_date=target_date,
+        chosen_run=CHOSEN_RUN,
+        grid_shape=(721, 1440),
+        tmp_dir=tmp_root,
+    )
+
+    block_size = 10
+    try:
+        for b_idx, start_i in enumerate(range(0, len(forecast_steps), block_size)):
+            block_steps = forecast_steps[start_i:start_i + block_size]
+            completed = set()
+            timed_out = False
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(block_steps))) as executor:
+                futs = {
+                    executor.submit(_fetch_ecmwf_cube_step, client, target_date, CHOSEN_RUN, s, cube_coord, True): s
+                    for s in block_steps
+                }
+                pending = []
+                for fut in concurrent.futures.as_completed(futs):
+                    step, status = fut.result()
+                    if status == "ok":
+                        completed.add(step)
+                    elif status == "not_available":
+                        pending.append(step)
+
+            for step in sorted(pending):
+                wait_start = time.monotonic()
+                while True:
+                    _, status = _fetch_ecmwf_cube_step(client, target_date, CHOSEN_RUN, step, cube_coord, True)
+                    if status == "ok":
+                        completed.add(step)
+                        break
+                    elif status == "not_available":
+                        rem = STEP_WAIT_TIMEOUT_SEC - (time.monotonic() - wait_start)
+                        if rem <= 0:
+                            timed_out = True
+                            break
+                        time.sleep(min(STEP_POLL_INTERVAL_SEC, rem))
+                    else:
+                        break
+                if timed_out:
+                    break
+
+            if completed:
+                stage_dir = os.path.join(tmp_root, f"upload_b{b_idx}")
+                os.makedirs(stage_dir, exist_ok=True)
+                n_tiles = cube_coord.seal_block_into_staging(b_idx, sorted(completed), stage_dir, gzip_threads=GZIP_THREADS)
+                print(f"  📦 [ecmwf-cube] Sealed block b{b_idx} ({len(completed)} steps, {n_tiles} tiles)", flush=True)
+                upload_to_huggingface(stage_dir)
+                shutil.rmtree(stage_dir, ignore_errors=True)
+
+            if timed_out or len(completed) < len(block_steps):
+                break
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     target_params = []
     custom_run = None
     custom_date = None
     run_prune = True
     explicit_prune_flag = False
+    cubes_only = False
 
     args = sys.argv[1:]
     i = 0
@@ -1662,9 +1803,16 @@ if __name__ == "__main__":
             run_prune = False
             explicit_prune_flag = True
             i += 1
+        elif args[i] == "--cubes-only":
+            cubes_only = True
+            i += 1
         else:
             target_params.append(args[i])
             i += 1
+
+    if cubes_only:
+        run_cube_pipeline(custom_run=custom_run, custom_date=custom_date)
+        sys.exit(0)
 
     if not target_params:
         if os.path.exists(CONFIG_FILE_PATH):
