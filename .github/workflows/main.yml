@@ -44,6 +44,9 @@ jobs:
           - name: batch-5-dynamics-winter
             prune_flag: --no-prune
             params: "kuchera_48h rh300 fzra_24h rh250 fzra_48h sdepth tadv_1000 sdepth_6h tadv_925 sdepth_24h tadv_850 sdepth_48h tadv_700 lr700_500_anom qdiv_700_500 qvec_850 qdiv_850_500 qvec_700 qdiv_500_300 qvec_500 sepv_700_500 sepv_850_700 rh200 rh150 rh100 rh50 rh10"
+          - name: batch-6-cubes
+            prune_flag: --no-prune
+            params: "--cubes-only"
 
     name: ECMWF ${{ matrix.name }}
 
@@ -66,7 +69,6 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         pip install numpy xarray pillow cfgrib ecmwf-opendata rioxarray boto3 opencv-python-headless matplotlib zstandard netCDF4 "huggingface_hub>=0.30.0"
-
 
     - name: Run Weather Data Texture Pipeline & Upload
       env:
